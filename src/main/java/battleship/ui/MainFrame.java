@@ -59,6 +59,7 @@ public class MainFrame extends JFrame {
         homePanel.setOnStartSandbox(() -> startSandbox(homePanel.buildQuickRandomFleet(null)));
         homePanel.setOnOpenCampaign(this::openCampaignSelect);
         homePanel.setOnOpenCoop(this::openCoopLobby);
+        coopPanel.setOnStartPvpSetup(this::openPvpSetup);
         campaignPanel.setOnLaunchQuick(stage -> startCampaignBattle(stage, homePanel.buildQuickRandomFleet(null)));
         campaignPanel.setOnOpenSetup(this::openCampaignSetup);
         setupPanel = createSetupPanel();
@@ -120,6 +121,7 @@ public class MainFrame extends JFrame {
             gamePanel = null;
         }
         if (setupPanel != null) {
+            setupPanel.detachPvpListener();
             setupPanel.setPendingCampaignStage(null);
         }
         homePanel.setGuideOpen(false);
@@ -137,11 +139,72 @@ public class MainFrame extends JFrame {
             screenCards.remove(gamePanel);
             gamePanel = null;
         }
+        if (setupPanel != null) {
+            setupPanel.detachPvpListener();
+        }
         coopPanel.activateLobby(false);
-        headerBar.setPhase("PHÒNG RAID CO-OP BẠN BÈ");
+        headerBar.setPhase("PHÒNG CO-OP & PVP LAN");
         headerBar.configureBack("← Sảnh", "Quay về Sảnh Chỉ Huy", this::openHome, true);
         showScreen(SCREEN_COOP);
         SoundEngine.syncMusicState(false);
+    }
+
+    public void openPvpSetup() {
+        CoopSession active = coopPanel.getSession();
+        TitanMode.setTitanEnraged(false);
+        OceanMapBackdrop.setTitanPhase2(false);
+        if (gamePanel != null) {
+            screenCards.remove(gamePanel);
+            gamePanel = null;
+        }
+        if (setupPanel != null) {
+            setupPanel.detachPvpListener();
+            screenCards.remove(setupPanel);
+        }
+        setupPanel = createSetupPanel();
+        setupPanel.setPendingPvpSession(active, this::startPvpBattle, () -> {
+            active.sendPvpLeave();
+            openCoopLobby();
+        });
+        screenCards.add(setupPanel, SCREEN_SETUP);
+        CoopSession.CoopConfig cfg = active.getConfig();
+        headerBar.setPhase("PVP 1V1 · XẾP TÀU (" + cfg.p1Name() + " vs " + cfg.p2Name() + ")");
+        headerBar.configureBack("← Thoát Phòng", "Rời phòng PvP và quay về sảnh phòng", () -> {
+            active.sendPvpLeave();
+            openCoopLobby();
+        }, true);
+        showScreen(SCREEN_SETUP);
+        SoundEngine.syncMusicState(false);
+    }
+
+    public void startPvpBattle() {
+        CoopSession active = coopPanel.getSession();
+        TitanMode.setTitanEnraged(false);
+        OceanMapBackdrop.setTitanPhase2(false);
+        if (setupPanel != null) {
+            setupPanel.detachPvpListener();
+        }
+        if (gamePanel != null) {
+            screenCards.remove(gamePanel);
+            gamePanel = null;
+        }
+        gamePanel = GamePanel.createPvpBattle(
+                active,
+                active.getPvpFirstTurnPlayer(),
+                this::openPvpSetup,
+                () -> {
+                    active.sendPvpLeave();
+                    openCoopLobby();
+                });
+        screenCards.add(gamePanel, SCREEN_GAME);
+        showScreen(SCREEN_GAME);
+        CoopSession.CoopConfig cfg = active.getConfig();
+        headerBar.setPhase("PVP 1V1 · " + cfg.p1Name().toUpperCase() + " VS " + cfg.p2Name().toUpperCase());
+        headerBar.configureBack("← Kết Thúc", "Rời trận PvP và quay về phòng chờ", () -> {
+            active.sendPvpLeave();
+            openCoopLobby();
+        }, true);
+        SoundEngine.syncMusicState(true);
     }
 
     public void startCoopBattle(CoopSession session, List<Ship> sharedFleet) {

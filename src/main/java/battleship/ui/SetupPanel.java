@@ -47,6 +47,8 @@ public class SetupPanel extends JPanel {
     private final JLabel statusLabel = new JLabel("Chọn tàu rồi chọn ô bắt đầu trên hải đồ.");
     private final JLabel countLabel = new JLabel();
     private final TacticalButton rotateButton = new TacticalButton("Xoay: Ngang", false);
+    private final TacticalButton randomButton = new TacticalButton("Đặt ngẫu nhiên", false);
+    private final TacticalButton resetButton = new TacticalButton("Đặt lại", false);
     private final TacticalButton startButton = new TacticalButton("Bắt đầu chiến đấu", true);
     private final TacticalButton sandboxButton = new TacticalButton("Mở Sandbox (Test Tất Cả)", false);
     private final OceanMapBackdrop.AtmospherePill mapPill =
@@ -59,12 +61,20 @@ public class SetupPanel extends JPanel {
     private final TitanMode.TitanPill titanPill = new TitanMode.TitanPill(true);
     private final TitanMode.DifficultyPill diffPill = new TitanMode.DifficultyPill();
     private final TitanMode.RushPill rushPill = new TitanMode.RushPill();
+    private JPanel envRow;
+    private JPanel mapModeRow;
     private JPanel titanRow;
+    private final JLabel pvpOpponentLabel = new JLabel(" ");
     private final Consumer<Board> onStartGame;
     private Consumer<List<Ship>> onStartSandbox;
     private Consumer<List<Ship>> onStartTitan;
     private BiConsumer<CampaignMode.CampaignStage, List<Ship>> onStartCampaign;
     private CampaignMode.CampaignStage pendingCampaignStage;
+    private CoopSession pendingPvpSession;
+    private CoopSession.CoopListener pvpListener;
+    private Runnable onPvpBattleStart;
+    private Runnable onPvpDisconnected;
+    private boolean pvpLocalReady;
     private Runnable onBackHome;
     private ShipType selectedType = ShipType.values()[0];
     private boolean horizontal = true;
@@ -187,20 +197,18 @@ public class SetupPanel extends JPanel {
         rotateButton.addActionListener(event -> toggleOrientation());
         panel.add(rotateButton);
         panel.add(Box.createVerticalStrut(UiTokens.SPACE_SM));
-        TacticalButton randomButton = new TacticalButton("Đặt ngẫu nhiên", false);
         randomButton.setAlignmentX(LEFT_ALIGNMENT);
         randomButton.setMaximumSize(new Dimension(Integer.MAX_VALUE, UiTokens.BUTTON_HEIGHT));
         randomButton.addActionListener(event -> placeRandomly());
         panel.add(randomButton);
         panel.add(Box.createVerticalStrut(UiTokens.SPACE_SM));
-        TacticalButton resetButton = new TacticalButton("Đặt lại", false);
         resetButton.setAlignmentX(LEFT_ALIGNMENT);
         resetButton.setMaximumSize(new Dimension(Integer.MAX_VALUE, UiTokens.BUTTON_HEIGHT));
         resetButton.addActionListener(event -> resetBoard());
         panel.add(resetButton);
         panel.add(Box.createVerticalStrut(UiTokens.SPACE_SM));
 
-        JPanel envRow = new JPanel(new java.awt.GridLayout(1, 2, UiTokens.SPACE_SM, 0));
+        envRow = new JPanel(new java.awt.GridLayout(1, 2, UiTokens.SPACE_SM, 0));
         envRow.setOpaque(false);
         envRow.setAlignmentX(LEFT_ALIGNMENT);
         envRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, UiTokens.CHIP_HEIGHT));
@@ -231,7 +239,7 @@ public class SetupPanel extends JPanel {
         panel.add(envRow);
         panel.add(Box.createVerticalStrut(UiTokens.SPACE_XS));
 
-        JPanel mapModeRow = new JPanel(new java.awt.GridLayout(1, 2, UiTokens.SPACE_SM, 0));
+        mapModeRow = new JPanel(new java.awt.GridLayout(1, 2, UiTokens.SPACE_SM, 0));
         mapModeRow.setOpaque(false);
         mapModeRow.setAlignmentX(LEFT_ALIGNMENT);
         mapModeRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, UiTokens.CHIP_HEIGHT));
@@ -322,6 +330,13 @@ public class SetupPanel extends JPanel {
         panel.add(titanRow);
         panel.add(Box.createVerticalStrut(UiTokens.SPACE_SM));
 
+        pvpOpponentLabel.setFont(UiTokens.FONT_META);
+        pvpOpponentLabel.setForeground(new Color(0x34D399));
+        pvpOpponentLabel.setAlignmentX(LEFT_ALIGNMENT);
+        pvpOpponentLabel.setVisible(false);
+        panel.add(pvpOpponentLabel);
+        panel.add(Box.createVerticalStrut(UiTokens.SPACE_XS));
+
         statusLabel.setFont(UiTokens.FONT_META);
         statusLabel.setForeground(UiTokens.TEXT_MUTED);
         statusLabel.setAlignmentX(LEFT_ALIGNMENT);
@@ -333,6 +348,12 @@ public class SetupPanel extends JPanel {
         startButton.setAlignmentX(LEFT_ALIGNMENT);
         startButton.setMaximumSize(new Dimension(Integer.MAX_VALUE, UiTokens.BUTTON_HEIGHT));
         startButton.addActionListener(event -> {
+            if (pendingPvpSession != null) {
+                if (placedShips.size() < ShipType.values().length) return;
+                SoundEngine.playUiClick();
+                togglePvpReady();
+                return;
+            }
             if (pendingCampaignStage != null && onStartCampaign != null) {
                 SoundEngine.playUiClick();
                 onStartCampaign.accept(pendingCampaignStage, getPlacedShips());
@@ -482,28 +503,64 @@ public class SetupPanel extends JPanel {
         for (Map.Entry<ShipType, ShipRow> entry : shipRows.entrySet()) {
             entry.getValue().update(placedShips.contains(entry.getKey()), entry.getKey() == selectedType);
         }
-        boolean titan = ZombieMode.isTitanMode();
-        boolean campaignLocked = pendingCampaignStage != null;
-        mapPill.setEnabled(!campaignLocked);
-        seasonPill.setEnabled(!campaignLocked);
-        weatherPill.setEnabled(!campaignLocked);
-        modePill.setEnabled(!campaignLocked);
-        titanPill.setEnabled(!campaignLocked);
-        diffPill.setEnabled(!campaignLocked);
-        rushPill.setEnabled(!campaignLocked);
-        sandboxButton.setVisible(!campaignLocked);
+        boolean pvpMode = pendingPvpSession != null;
+        boolean titan = !pvpMode && ZombieMode.isTitanMode();
+        boolean campaignLocked = !pvpMode && pendingCampaignStage != null;
+        if (envRow != null) envRow.setVisible(!pvpMode);
+        if (mapModeRow != null) mapModeRow.setVisible(!pvpMode);
+        pvpOpponentLabel.setVisible(pvpMode);
+
+        mapPill.setEnabled(!campaignLocked && !pvpMode);
+        seasonPill.setEnabled(!campaignLocked && !pvpMode);
+        weatherPill.setEnabled(!campaignLocked && !pvpMode);
+        modePill.setEnabled(!campaignLocked && !pvpMode);
+        titanPill.setEnabled(!campaignLocked && !pvpMode);
+        diffPill.setEnabled(!campaignLocked && !pvpMode);
+        rushPill.setEnabled(!campaignLocked && !pvpMode);
+        sandboxButton.setVisible(!campaignLocked && !pvpMode);
         if (titanRow != null) {
             titanRow.setVisible(titan && !campaignLocked);
             titanPill.sync();
             diffPill.sync();
             rushPill.sync();
         }
-        if (campaignLocked) {
+        if (pvpMode) {
+            boolean allPlaced = placedShips.size() == ShipType.values().length;
+            boardPanel.setInteractive(!pvpLocalReady);
+            rotateButton.setEnabled(!pvpLocalReady);
+            randomButton.setEnabled(!pvpLocalReady);
+            resetButton.setEnabled(!pvpLocalReady);
+            boolean oppReady = pendingPvpSession.isPvpOpponentReady();
+            String oppName = pendingPvpSession.isHostSide()
+                    ? pendingPvpSession.getConfig().p2Name()
+                    : pendingPvpSession.getConfig().p1Name();
+            pvpOpponentLabel.setText(oppReady
+                    ? ("Đối thủ (" + oppName + "): ● ĐÃ SẴN SÀNG!")
+                    : ("Đối thủ (" + oppName + "): ○ Đang xếp tàu..."));
+            pvpOpponentLabel.setForeground(oppReady ? UiTokens.STATUS_SUCCESS : UiTokens.STATUS_WARNING);
+            if (pvpLocalReady) {
+                startButton.setText("Đã sẵn sàng (Hủy)");
+                startButton.setToolTipText("Đang chờ đối thủ sẵn sàng; bấm để hủy và sửa lại tàu");
+                startButton.setEnabled(true);
+            } else {
+                startButton.setText("Sẵn sàng");
+                startButton.setToolTipText("Xếp đủ 5 tàu rồi bấm Sẵn sàng để vào trận PvP");
+                startButton.setEnabled(allPlaced);
+            }
+        } else if (campaignLocked) {
+            boardPanel.setInteractive(true);
+            rotateButton.setEnabled(true);
+            randomButton.setEnabled(true);
+            resetButton.setEnabled(true);
             startButton.setText("Xuất kích Màn " + pendingCampaignStage.stageNumber());
             startButton.setToolTipText("Vào Màn " + pendingCampaignStage.stageNumber() + ": "
                     + pendingCampaignStage.title() + " (" + pendingCampaignStage.ruleType().shortLabel + ")");
             startButton.setEnabled(placedShips.size() == ShipType.values().length);
         } else if (titan) {
+            boardPanel.setInteractive(true);
+            rotateButton.setEnabled(true);
+            randomButton.setEnabled(true);
+            resetButton.setEnabled(true);
             TitanMode.TitanBoss b = TitanMode.getActiveBoss();
             TitanMode.TitanDifficulty d = TitanMode.getDifficulty();
             boolean rush = TitanMode.isBossRushEnabled();
@@ -513,12 +570,76 @@ public class SetupPanel extends JPanel {
                     : "Vào trận Boss Titan (" + b.displayName + " · " + d.label + ")");
             startButton.setEnabled(true);
         } else {
+            boardPanel.setInteractive(true);
+            rotateButton.setEnabled(true);
+            randomButton.setEnabled(true);
+            resetButton.setEnabled(true);
             startButton.setText("Bắt đầu chiến đấu");
             startButton.setToolTipText(null);
             startButton.setEnabled(placedShips.size() == ShipType.values().length);
         }
         rotateButton.setText("Xoay: " + (horizontal ? "Ngang" : "Dọc"));
         revalidate();
+    }
+
+    private void togglePvpReady() {
+        if (pendingPvpSession == null) return;
+        if (!pvpLocalReady && placedShips.size() < ShipType.values().length) return;
+        pvpLocalReady = !pvpLocalReady;
+        if (pvpLocalReady) {
+            boardPanel.clearShipPreview();
+            status("Đã bấm Sẵn sàng! Đang chờ đối thủ sẵn sàng...", UiTokens.STATUS_SUCCESS);
+        } else {
+            status("Đã hủy Sẵn sàng — bạn có thể chỉnh lại vị trí tàu.", UiTokens.TEXT_MUTED);
+        }
+        refreshControls();
+        pendingPvpSession.setPvpLocalSetupReady(pvpLocalReady, getPlacedShips());
+    }
+
+    public Board getPlayerBoard() { return playerBoard; }
+
+    public void detachPvpListener() {
+        if (pendingPvpSession != null && pvpListener != null) {
+            pendingPvpSession.removeListener(pvpListener);
+        }
+        pvpListener = null;
+        pendingPvpSession = null;
+        pvpLocalReady = false;
+    }
+
+    public void setPendingPvpSession(CoopSession session, Runnable onBattleStart, Runnable onDisconnected) {
+        detachPvpListener();
+        this.pendingCampaignStage = null;
+        this.pendingPvpSession = session;
+        this.onPvpBattleStart = onBattleStart;
+        this.onPvpDisconnected = onDisconnected;
+        this.pvpLocalReady = false;
+        ZombieMode.setGameMode(ZombieMode.GameMode.CLASSIC);
+        if (session != null) {
+            OceanMapBackdrop.setMapTheme(session.getConfig().mapTheme());
+            OceanMapBackdrop.setSeason(session.getConfig().season());
+            OceanMapBackdrop.setWeatherMode(session.getConfig().weatherMode());
+            pvpListener = new CoopSession.CoopListener() {
+                @Override public void onStateChanged() {
+                    refreshControls();
+                }
+                @Override public void onPvpBattleStarted(int firstTurnPlayer) {
+                    if (pendingPvpSession != null && pvpListener != null) {
+                        pendingPvpSession.removeListener(pvpListener);
+                    }
+                    if (onPvpBattleStart != null) onPvpBattleStart.run();
+                }
+                @Override public void onDisconnected(String reason) {
+                    status("Mất kết nối đối thủ: " + reason, UiTokens.STATUS_DANGER);
+                    refreshControls();
+                    if (onPvpDisconnected != null) onPvpDisconnected.run();
+                }
+            };
+            session.addListener(pvpListener);
+        }
+        resetBoard();
+        status("Xếp đủ 5 chiến hạm của bạn (phím R để xoay), sau đó bấm Sẵn sàng!", UiTokens.ACCENT_SIGNAL);
+        syncFromGlobals();
     }
 
     private void status(String text, Color color) {

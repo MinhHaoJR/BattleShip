@@ -37,6 +37,18 @@ public final class CoopSession implements AutoCloseable {
     public static final int DEFAULT_PORT = 47589;
     public static final int DEFAULT_COOP_HP_PERCENT = 175;
 
+    public enum CoopGameKind {
+        BOSS_RAID,
+        PVP_DUEL
+    }
+
+    public enum PvpPhase {
+        LOBBY,
+        SETUP,
+        BATTLE,
+        ENDED
+    }
+
     public enum CoopTransport {
         LAN_HOST("Tạo Phòng LAN", "Mở máy chủ LAN — chia sẻ IP:Port cho bạn bè vào phòng"),
         LAN_CLIENT("Vào Phòng LAN", "Nhập IP:Port máy bạn bè để ghép đội hình Raid Co-op"),
@@ -89,10 +101,23 @@ public final class CoopSession implements AutoCloseable {
         default void onMatchStarted(long seed, CoopConfig config, List<Ship> sharedFleet) {}
         default void onPacketReceived(String cmd, String[] args) {}
         default void onDisconnected(String reason) {}
+        default void onPvpSetupStarted() {}
+        default void onPvpBattleStarted(int firstTurnPlayer) {}
+        default void onPvpRematchStarted() {}
     }
 
     private final List<CoopListener> listeners = new CopyOnWriteArrayList<>();
     private final Object sendLock = new Object();
+
+    private volatile CoopGameKind gameKind = CoopGameKind.BOSS_RAID;
+    private volatile PvpPhase pvpPhase = PvpPhase.LOBBY;
+    private volatile boolean pvpP1Ready;
+    private volatile boolean pvpP2Ready;
+    private volatile boolean pvpP1RematchVote;
+    private volatile boolean pvpP2RematchVote;
+    private volatile int pvpFirstTurnPlayer = 1;
+    private final List<Ship> pvpP1Ships = new ArrayList<>();
+    private final List<Ship> pvpP2Ships = new ArrayList<>();
 
     private volatile CoopTransport transport = CoopTransport.AI_ALLY;
     private volatile CoopConfig config = new CoopConfig(
@@ -136,6 +161,174 @@ public final class CoopSession implements AutoCloseable {
 
     public void clearNonMatchListeners(CoopListener keep) {
         listeners.removeIf(l -> l != keep);
+    }
+
+    public CoopGameKind getGameKind() { return gameKind; }
+    public boolean isPvpMode() { return gameKind == CoopGameKind.PVP_DUEL; }
+    public PvpPhase getPvpPhase() { return pvpPhase; }
+    public boolean isPvpP1Ready() { return pvpP1Ready; }
+    public boolean isPvpP2Ready() { return pvpP2Ready; }
+    public boolean isPvpLocalReady() { return isHostSide() ? pvpP1Ready : pvpP2Ready; }
+    public boolean isPvpOpponentReady() { return isHostSide() ? pvpP2Ready : pvpP1Ready; }
+    public boolean isPvpLocalRematchVoted() { return isHostSide() ? pvpP1RematchVote : pvpP2RematchVote; }
+    public boolean isPvpOpponentRematchVoted() { return isHostSide() ? pvpP2RematchVote : pvpP1RematchVote; }
+    public int getPvpFirstTurnPlayer() { return pvpFirstTurnPlayer; }
+
+    public String getRoomCode() {
+        return PvpRoomCode.encode(boundHostIp, boundPort);
+    }
+
+    public String getQrPayload() {
+        return PvpRoomCode.toQrPayload(boundHostIp, boundPort);
+    }
+
+    public void setGameKind(CoopGameKind kind) {
+        CoopGameKind next = kind != null ? kind : CoopGameKind.BOSS_RAID;
+        this.gameKind = next;
+        resetPvpStateOnly();
+        if (isNetworkMode() && peerConnected && isHostSide()) {
+            sendPacket("GAME_KIND", next.name());
+        }
+        fireStateChanged();
+    }
+
+    public void resetPvpStateOnly() {
+        this.pvpPhase = PvpPhase.LOBBY;
+        this.pvpP1Ready = false;
+        this.pvpP2Ready = false;
+        this.pvpP1RematchVote = false;
+        this.pvpP2RematchVote = false;
+        synchronized (pvpP1Ships) { pvpP1Ships.clear(); }
+        synchronized (pvpP2Ships) { pvpP2Ships.clear(); }
+    }
+
+    public boolean canLaunchPvpSetup() {
+        return gameKind == CoopGameKind.PVP_DUEL
+                && transport == CoopTransport.LAN_HOST
+                && peerConnected;
+    }
+
+    public void connectByCodeOrAddress(String rawCodeOrAddr, int fallbackPort, String clientName) {
+        PvpRoomCode.DecodedEndpoint ep = PvpRoomCode.decode(rawCodeOrAddr);
+        connectToHost(ep.hostIp(), ep.port(), clientName);
+    }
+
+    public boolean startPvpSetupAsHost() {
+        if (!canLaunchPvpSetup()) return false;
+        this.pvpPhase = PvpPhase.SETUP;
+        this.pvpP1Ready = false;
+        this.pvpP2Ready = false;
+        this.pvpP1RematchVote = false;
+        this.pvpP2RematchVote = false;
+        synchronized (pvpP1Ships) { pvpP1Ships.clear(); }
+        synchronized (pvpP2Ships) { pvpP2Ships.clear(); }
+        sendPacket("PVP_START_SETUP");
+        fireStateChanged();
+        firePvpSetupStarted();
+        return true;
+    }
+
+    public void setPvpLocalSetupReady(boolean ready, List<Ship> placedShips) {
+        if (pvpPhase != PvpPhase.SETUP) return;
+        List<Ship> copy = placedShips == null ? List.of() : List.copyOf(placedShips);
+        if (ready && copy.size() < ShipType.values().length) return;
+        if (isHostSide()) {
+            synchronized (pvpP1Ships) {
+                pvpP1Ships.clear();
+                if (ready) pvpP1Ships.addAll(copy);
+            }
+            this.pvpP1Ready = ready;
+            sendPacket("PVP_READY", "1", ready ? "1" : "0");
+            fireStateChanged();
+            tryLaunchPvpBattleFromHost();
+        } else {
+            synchronized (pvpP2Ships) {
+                pvpP2Ships.clear();
+                if (ready) pvpP2Ships.addAll(copy);
+            }
+            this.pvpP2Ready = ready;
+            sendPacket("PVP_READY", "2", ready ? "1" : "0", ready ? serializeShips(copy) : "");
+            fireStateChanged();
+        }
+    }
+
+    private void tryLaunchPvpBattleFromHost() {
+        if (!isHostSide() || pvpPhase != PvpPhase.SETUP || !pvpP1Ready || !pvpP2Ready) return;
+        synchronized (pvpP1Ships) {
+            if (pvpP1Ships.size() < ShipType.values().length) return;
+        }
+        synchronized (pvpP2Ships) {
+            if (pvpP2Ships.size() < ShipType.values().length) return;
+        }
+        this.pvpPhase = PvpPhase.BATTLE;
+        this.pvpP1RematchVote = false;
+        this.pvpP2RematchVote = false;
+        sendPacket("PVP_BATTLE_START", Integer.toString(pvpFirstTurnPlayer));
+        fireStateChanged();
+        firePvpBattleStarted(pvpFirstTurnPlayer);
+    }
+
+    public battleship.model.Board buildHostPvpBoard(int playerIdx) {
+        battleship.model.Board b = new battleship.model.Board();
+        List<Ship> src;
+        if (playerIdx == 1) {
+            synchronized (pvpP1Ships) { src = List.copyOf(pvpP1Ships); }
+        } else {
+            synchronized (pvpP2Ships) { src = List.copyOf(pvpP2Ships); }
+        }
+        for (Ship s : src) {
+            b.placeShip(s.type, s.row, s.col, s.horizontal);
+        }
+        return b;
+    }
+
+    public List<Ship> getPvpShipsCopy(int playerIdx) {
+        if (playerIdx == 1) {
+            synchronized (pvpP1Ships) { return List.copyOf(pvpP1Ships); }
+        }
+        synchronized (pvpP2Ships) { return List.copyOf(pvpP2Ships); }
+    }
+
+    public void markPvpEnded() {
+        this.pvpPhase = PvpPhase.ENDED;
+        fireStateChanged();
+    }
+
+    public void votePvpRematch() {
+        if (isHostSide()) {
+            this.pvpP1RematchVote = true;
+            sendPacket("PVP_REMATCH_VOTE", "1");
+            fireStateChanged();
+            tryStartPvpRematchFromHost();
+        } else {
+            this.pvpP2RematchVote = true;
+            sendPacket("PVP_REMATCH_VOTE", "2");
+            fireStateChanged();
+        }
+    }
+
+    private void tryStartPvpRematchFromHost() {
+        if (!isHostSide() || !pvpP1RematchVote || !pvpP2RematchVote || !peerConnected) return;
+        this.pvpFirstTurnPlayer = (this.pvpFirstTurnPlayer == 1) ? 2 : 1;
+        this.pvpPhase = PvpPhase.SETUP;
+        this.pvpP1Ready = false;
+        this.pvpP2Ready = false;
+        this.pvpP1RematchVote = false;
+        this.pvpP2RematchVote = false;
+        synchronized (pvpP1Ships) { pvpP1Ships.clear(); }
+        synchronized (pvpP2Ships) { pvpP2Ships.clear(); }
+        sendPacket("PVP_REMATCH_START");
+        fireStateChanged();
+        firePvpRematchStarted();
+    }
+
+    public void sendPvpLeave() {
+        if (isNetworkMode() && peerConnected) {
+            sendPacket("PVP_LEAVE", Integer.toString(localPlayerIndex()));
+        }
+        resetPvpStateOnly();
+        closeNetworkOnly();
+        fireStateChanged();
     }
 
     public CoopTransport getTransport() { return transport; }
@@ -183,6 +376,20 @@ public final class CoopSession implements AutoCloseable {
         this.statusText = (next == CoopTransport.HOTSEAT_2P)
                 ? "Chế độ 2P Chung Máy — luân phiên lượt trên 1 máy"
                 : "Đô Đốc Vega AI đã sẵn sàng yểm trợ!";
+        fireStateChanged();
+    }
+
+    /** Prepares LAN Client state in PvP/Co-op lobby before dialing Host by Room Code or QR. */
+    public void prepareLanClientMode(CoopGameKind kind) {
+        closeNetworkOnly();
+        this.gameKind = kind != null ? kind : CoopGameKind.BOSS_RAID;
+        this.transport = CoopTransport.LAN_CLIENT;
+        this.peerConnected = false;
+        this.peerReady = false;
+        this.localReady = false;
+        this.statusText = this.gameKind == CoopGameKind.PVP_DUEL
+                ? "Nhập Mã phòng hoặc Quét Mã QR để vào phòng đối kháng."
+                : "Nhập IP:Port của Host để kết nối.";
         fireStateChanged();
     }
 
@@ -406,11 +613,14 @@ public final class CoopSession implements AutoCloseable {
 
         if (asHost) {
             SwingUtilities.invokeLater(() -> {
-                this.statusText = "Đã ghép nối với bạn bè! Chờ bạn nhấn Sẵn Sàng...";
+                this.statusText = isPvpMode()
+                        ? "Đối thủ đã vào phòng! Bấm Bắt đầu để xếp tàu."
+                        : "Đã ghép nối với bạn bè! Chờ bạn nhấn Sẵn Sàng...";
                 appendSystemChat("Bạn bè đã kết nối vào phòng!");
                 fireStateChanged();
             });
             sendPacket("WELCOME", localName);
+            sendPacket("GAME_KIND", gameKind.name());
             sendConfigToPeer();
         } else {
             SwingUtilities.invokeLater(() -> {
@@ -485,6 +695,7 @@ public final class CoopSession implements AutoCloseable {
                         config.season(), config.weatherMode(),
                         config.p1Name(), p2, config.coopHpPercent()
                 ).normalized();
+                sendPacket("GAME_KIND", gameKind.name());
                 sendConfigToPeer();
                 fireStateChanged();
             }
@@ -550,6 +761,82 @@ public final class CoopSession implements AutoCloseable {
                     for (CoopListener l : listeners) l.onMatchStarted(seed, startedCfg, fleet);
                 }
             }
+            case "GAME_KIND" -> {
+                if (args.length >= 1) {
+                    this.gameKind = parseEnum(CoopGameKind.class, args[0], CoopGameKind.BOSS_RAID);
+                    resetPvpStateOnly();
+                    if (isPvpMode()) {
+                        this.statusText = isHostSide()
+                                ? "Phòng PvP sẵn sàng — bấm Bắt đầu để hai bên xếp tàu!"
+                                : "Đã vào phòng PvP — chờ Chủ phòng bấm Bắt đầu...";
+                    }
+                    fireStateChanged();
+                }
+            }
+            case "PVP_START_SETUP" -> {
+                this.gameKind = CoopGameKind.PVP_DUEL;
+                resetPvpStateOnly();
+                this.pvpPhase = PvpPhase.SETUP;
+                this.statusText = "Hai bên đang xếp tàu PvP...";
+                fireStateChanged();
+                firePvpSetupStarted();
+            }
+            case "PVP_READY" -> {
+                if (args.length >= 2) {
+                    int who = parseInt(args[0], 0);
+                    boolean ready = "1".equals(args[1]);
+                    if (who == 1) {
+                        this.pvpP1Ready = ready;
+                    } else if (who == 2) {
+                        this.pvpP2Ready = ready;
+                        if (isHostSide()) {
+                            List<Ship> ships = (ready && args.length >= 3) ? deserializeShips(args[2]) : List.of();
+                            synchronized (pvpP2Ships) {
+                                pvpP2Ships.clear();
+                                pvpP2Ships.addAll(ships);
+                            }
+                        }
+                    }
+                    fireStateChanged();
+                    if (isHostSide()) {
+                        tryLaunchPvpBattleFromHost();
+                    }
+                }
+            }
+            case "PVP_BATTLE_START" -> {
+                int firstTurn = args.length >= 1 ? parseInt(args[0], 1) : 1;
+                this.pvpFirstTurnPlayer = (firstTurn == 2) ? 2 : 1;
+                this.pvpPhase = PvpPhase.BATTLE;
+                this.pvpP1RematchVote = false;
+                this.pvpP2RematchVote = false;
+                fireStateChanged();
+                firePvpBattleStarted(this.pvpFirstTurnPlayer);
+            }
+            case "PVP_REMATCH_VOTE" -> {
+                if (args.length >= 1) {
+                    int who = parseInt(args[0], 0);
+                    if (who == 1) this.pvpP1RematchVote = true;
+                    else if (who == 2) this.pvpP2RematchVote = true;
+                    fireStateChanged();
+                    if (isHostSide()) {
+                        tryStartPvpRematchFromHost();
+                    }
+                }
+            }
+            case "PVP_REMATCH_START" -> {
+                resetPvpStateOnly();
+                this.pvpPhase = PvpPhase.SETUP;
+                fireStateChanged();
+                firePvpRematchStarted();
+            }
+            case "PVP_LEAVE" -> {
+                resetPvpStateOnly();
+                this.peerConnected = false;
+                this.statusText = "Đối thủ đã rời phòng đấu.";
+                appendSystemChat(this.statusText);
+                fireStateChanged();
+                fireDisconnected(this.statusText);
+            }
             case "BUSY" -> {
                 this.peerConnected = false;
                 this.statusText = "Phòng Host đã đủ 2 người chơi!";
@@ -587,7 +874,20 @@ public final class CoopSession implements AutoCloseable {
         for (CoopListener l : listeners) l.onDisconnected(reason);
     }
 
+    private void firePvpSetupStarted() {
+        for (CoopListener l : listeners) l.onPvpSetupStarted();
+    }
+
+    private void firePvpBattleStarted(int firstTurn) {
+        for (CoopListener l : listeners) l.onPvpBattleStarted(firstTurn);
+    }
+
+    private void firePvpRematchStarted() {
+        for (CoopListener l : listeners) l.onPvpRematchStarted();
+    }
+
     public void closeNetworkOnly() {
+        resetPvpStateOnly();
         synchronized (sendLock) {
             if (outWriter != null) {
                 try { outWriter.close(); } catch (Exception ignored) {}

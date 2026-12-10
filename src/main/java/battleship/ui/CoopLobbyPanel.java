@@ -6,9 +6,12 @@ import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.DefaultComboBoxModel;
+import javax.swing.DefaultListCellRenderer;
+import javax.swing.AbstractButton;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
@@ -17,6 +20,11 @@ import javax.swing.ScrollPaneConstants;
 import javax.swing.SwingConstants;
 import javax.swing.Timer;
 import javax.swing.border.EmptyBorder;
+import javax.swing.plaf.basic.BasicButtonUI;
+import javax.swing.plaf.basic.BasicHTML;
+import javax.swing.plaf.basic.BasicComboBoxUI;
+import javax.swing.plaf.basic.BasicTextFieldUI;
+import javax.swing.text.View;
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
@@ -36,6 +44,7 @@ import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.Point;
 import java.awt.RenderingHints;
+import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.MouseAdapter;
@@ -64,12 +73,39 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
     private static final Color ACCENT_EMERALD = new Color(0x34D399);
     private static final Color ACCENT_GOLD = new Color(0xFBBF24);
     private static final Color ACCENT_CORAL = new Color(0xFB7185);
+    private static final Color CONTROL_DISABLED_BG = new Color(0x1B2A40);
+    private static final Color CONTROL_DISABLED_FG = new Color(0x9AADC4);
+    private static final Color CONTROL_DISABLED_BORDER = new Color(0x34465F);
 
     private final CoopSession session = new CoopSession();
     private final Runnable onBackHome;
     private final BiConsumer<CoopSession, List<Ship>> onStartRaid;
+    private Runnable onStartPvpSetup;
 
     private final Map<CoopSession.CoopTransport, JButton> modeButtons = new EnumMap<>(CoopSession.CoopTransport.class);
+    private JButton kindRaidBtn;
+    private JButton kindPvpBtn;
+    private JButton pvpCreateRoomBtn;
+    private JButton pvpJoinRoomBtn;
+    private JPanel raidTransportGrid;
+    private JPanel pvpTransportGrid;
+    private java.awt.CardLayout rightCardsLayout;
+    private JPanel rightCardsPanel;
+    private JPanel pvpHostQrPanel;
+    private JPanel pvpClientJoinPanel;
+    private JPanel netBtnsPanel;
+    private JLabel ipHostLabel;
+    private JLabel portLabel;
+    private JLabel pvpRoomCodeLabel;
+    private JLabel pvpHostAddrLabel;
+    private BufferedImage pvpQrImage;
+    private String lastQrPayload = "";
+    private JPanel pvpQrCanvas;
+    private JTextField pvpJoinCodeField;
+    private JLabel pvpJoinErrorLabel;
+    private JLabel pvpPreviewPlayersLabel;
+    private JLabel pvpPreviewStatusLabel;
+    private JComboBox<OceanMapBackdrop.MapTheme> pvpThemeCombo;
     private JLabel headerStatusPill;
 
     // Network & Identity controls
@@ -139,8 +175,13 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
 
     public CoopSession getSession() { return session; }
 
+    public void setOnStartPvpSetup(Runnable onStartPvpSetup) {
+        this.onStartPvpSetup = onStartPvpSetup;
+    }
+
     public void activateLobby(boolean preferHostLan) {
         session.clearNonMatchListeners(this);
+        session.resetPvpStateOnly();
         if (preferHostLan) {
             session.startHosting(CoopSession.DEFAULT_PORT, cleanField(p1NameField.getText(), "Đô Đốc P1"));
         } else {
@@ -248,79 +289,135 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
         col.setOpaque(false);
         col.setLayout(new BoxLayout(col, BoxLayout.Y_AXIS));
 
-        // 1. 4 Connection Mode Selector Cards (2x2)
+        // 1. Game Kind Selector (Boss Raid vs PvP 1v1) + Transport Selector
         RoundedCard modeCard = new RoundedCard(PANEL_DARK, BORDER_SUBTLE, 14);
         modeCard.setLayout(new BorderLayout(0, 6));
         modeCard.setBorder(new EmptyBorder(9, 10, 9, 10));
-        modeCard.setMaximumSize(new Dimension(Integer.MAX_VALUE, 122));
+        modeCard.setMaximumSize(new Dimension(Integer.MAX_VALUE, 152));
 
-        JLabel mHead = new JLabel("1. CHỌN HÌNH THỨC GHÉP ĐỘI");
+        JPanel kindHeader = new JPanel(new BorderLayout(0, 5));
+        kindHeader.setOpaque(false);
+        JLabel mHead = new JLabel("1. CHỌN CHẾ ĐỘ BẠN BÈ & HÌNH THỨC PHÒNG");
         mHead.setFont(new Font("SansSerif", Font.BOLD, 11));
         mHead.setForeground(ACCENT_CYAN);
-        modeCard.add(mHead, BorderLayout.NORTH);
+        kindHeader.add(mHead, BorderLayout.NORTH);
 
-        JPanel grid = new JPanel(new GridLayout(2, 2, 7, 7));
-        grid.setOpaque(false);
+        JPanel kindTabs = new JPanel(new GridLayout(1, 2, 7, 0));
+        kindTabs.setOpaque(false);
+        kindRaidBtn = createPillButton("Co-op Đánh Boss", new Color(0x0E3A5C), TEXT_PRIMARY, BORDER_SUBTLE);
+        kindRaidBtn.setPreferredSize(new Dimension(0, 30));
+        kindRaidBtn.addActionListener(e -> {
+            SoundEngine.playUiClick();
+            selectGameKind(CoopSession.CoopGameKind.BOSS_RAID);
+        });
+        kindPvpBtn = createPillButton("Người Đấu Người (PvP)", new Color(0x0C182E), TEXT_MUTED, BORDER_SUBTLE);
+        kindPvpBtn.setPreferredSize(new Dimension(0, 30));
+        kindPvpBtn.addActionListener(e -> {
+            SoundEngine.playUiClick();
+            selectGameKind(CoopSession.CoopGameKind.PVP_DUEL);
+        });
+        kindTabs.add(kindRaidBtn);
+        kindTabs.add(kindPvpBtn);
+        kindHeader.add(kindTabs, BorderLayout.CENTER);
+        modeCard.add(kindHeader, BorderLayout.NORTH);
+
+        raidTransportGrid = new JPanel(new GridLayout(2, 2, 7, 7));
+        raidTransportGrid.setOpaque(false);
         for (CoopSession.CoopTransport t : CoopSession.CoopTransport.values()) {
-            JButton btn = new JButton("<html><center><b>" + t.title + "</b></center></html>");
+            LobbyButton btn = new LobbyButton("<html><center><b>" + t.title + "</b></center></html>");
             btn.setFont(new Font("SansSerif", Font.BOLD, 12));
             btn.setFocusPainted(false);
             btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-            btn.setPreferredSize(new Dimension(0, 38));
+            btn.setPreferredSize(new Dimension(0, 34));
             btn.addActionListener(e -> {
                 SoundEngine.playUiClick();
                 switchTransport(t);
             });
             modeButtons.put(t, btn);
-            grid.add(btn);
+            raidTransportGrid.add(btn);
         }
-        modeCard.add(grid, BorderLayout.CENTER);
+
+        pvpTransportGrid = new JPanel(new GridLayout(1, 2, 7, 0));
+        pvpTransportGrid.setOpaque(false);
+        pvpCreateRoomBtn = new LobbyButton("<html><center><b>Tạo Phòng PvP (Mã & QR)</b></center></html>");
+        pvpCreateRoomBtn.setFont(new Font("SansSerif", Font.BOLD, 12));
+        pvpCreateRoomBtn.setFocusPainted(false);
+        pvpCreateRoomBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        pvpCreateRoomBtn.setPreferredSize(new Dimension(0, 42));
+        pvpCreateRoomBtn.addActionListener(e -> {
+            SoundEngine.playUiClick();
+            switchTransport(CoopSession.CoopTransport.LAN_HOST);
+        });
+        pvpJoinRoomBtn = new LobbyButton("<html><center><b>Vào Phòng (Quét QR / Mã)</b></center></html>");
+        pvpJoinRoomBtn.setFont(new Font("SansSerif", Font.BOLD, 12));
+        pvpJoinRoomBtn.setFocusPainted(false);
+        pvpJoinRoomBtn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        pvpJoinRoomBtn.setPreferredSize(new Dimension(0, 42));
+        pvpJoinRoomBtn.addActionListener(e -> {
+            SoundEngine.playUiClick();
+            preparePvpClientJoinMode();
+        });
+        pvpTransportGrid.add(pvpCreateRoomBtn);
+        pvpTransportGrid.add(pvpJoinRoomBtn);
+        pvpTransportGrid.setVisible(false);
+
+        JPanel modeBody = new JPanel();
+        modeBody.setOpaque(false);
+        modeBody.setLayout(new BoxLayout(modeBody, BoxLayout.Y_AXIS));
+        modeBody.add(raidTransportGrid);
+        modeBody.add(pvpTransportGrid);
+        modeCard.add(modeBody, BorderLayout.CENTER);
         col.add(modeCard);
         col.add(Box.createVerticalStrut(8));
 
-        // 2. Network & Identity Card
+        // 2. Network & Identity Card (includes PvP Room Code / QR section)
         RoundedCard netCard = new RoundedCard(PANEL_DARK, BORDER_SUBTLE, 14);
-        netCard.setLayout(new GridBagLayout());
+        netCard.setLayout(new BoxLayout(netCard, BoxLayout.Y_AXIS));
         netCard.setBorder(new EmptyBorder(9, 10, 9, 10));
-        netCard.setMaximumSize(new Dimension(Integer.MAX_VALUE, 152));
+        netCard.setMaximumSize(new Dimension(Integer.MAX_VALUE, 260));
+
+        JPanel netClassicInner = new JPanel(new GridBagLayout());
+        netClassicInner.setOpaque(false);
 
         GridBagConstraints g = new GridBagConstraints();
         g.insets = new Insets(2, 3, 2, 3);
         g.fill = GridBagConstraints.HORIZONTAL;
         g.gridy = 0; g.gridx = 0; g.gridwidth = 4; g.weightx = 1.0;
-        JLabel netHead = new JLabel("2. PHÒNG MẠNG LAN & DANH TÍNH");
+        JLabel netHead = new JLabel("2. PHÒNG MẠNG LAN, MÃ PHÒNG & DANH TÍNH");
         netHead.setFont(new Font("SansSerif", Font.BOLD, 11));
         netHead.setForeground(ACCENT_CYAN);
-        netCard.add(netHead, g);
+        netClassicInner.add(netHead, g);
 
         g.gridwidth = 1;
         g.gridy = 1; g.gridx = 0; g.weightx = 0.0;
-        netCard.add(mutedLabel("IP Host:"), g);
+        ipHostLabel = mutedLabel("IP Host:");
+        netClassicInner.add(ipHostLabel, g);
         hostIpField = createDarkField(session.getBoundHostIp());
         g.gridx = 1; g.weightx = 0.65;
-        netCard.add(hostIpField, g);
+        netClassicInner.add(hostIpField, g);
         g.gridx = 2; g.weightx = 0.0;
-        netCard.add(mutedLabel("Cổng:"), g);
+        portLabel = mutedLabel("Cổng:");
+        netClassicInner.add(portLabel, g);
         portField = createDarkField(Integer.toString(CoopSession.DEFAULT_PORT));
         portField.setPreferredSize(new Dimension(62, 26));
         g.gridx = 3; g.weightx = 0.35;
-        netCard.add(portField, g);
+        netClassicInner.add(portField, g);
 
         g.gridy = 2; g.gridx = 0; g.weightx = 0.0;
-        netCard.add(mutedLabel("Tên P1:"), g);
+        netClassicInner.add(mutedLabel("Tên P1:"), g);
         p1NameField = createDarkField("Đô Đốc P1");
         p1NameField.addActionListener(e -> applyNameChanges());
         g.gridx = 1; g.weightx = 0.55;
-        netCard.add(p1NameField, g);
+        netClassicInner.add(p1NameField, g);
         g.gridx = 2; g.weightx = 0.0;
-        netCard.add(mutedLabel("Tên P2:"), g);
+        netClassicInner.add(mutedLabel("Tên P2:"), g);
         p2NameField = createDarkField("Vega AI");
         p2NameField.addActionListener(e -> applyNameChanges());
         g.gridx = 3; g.weightx = 0.45;
-        netCard.add(p2NameField, g);
+        netClassicInner.add(p2NameField, g);
 
-        JPanel netBtns = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        netBtns.setOpaque(false);
+        netBtnsPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        netBtnsPanel.setOpaque(false);
         netActionButton = createPillButton("Mở Phòng LAN", new Color(0x0F766E), TEXT_PRIMARY, ACCENT_EMERALD);
         netActionButton.setPreferredSize(new Dimension(136, 28));
         netActionButton.addActionListener(e -> handleNetworkAction());
@@ -330,12 +427,21 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
         netLedLabel = new JLabel("● Offline");
         netLedLabel.setFont(new Font("SansSerif", Font.BOLD, 11));
         netLedLabel.setForeground(ACCENT_GOLD);
-        netBtns.add(netActionButton);
-        netBtns.add(copyIpButton);
-        netBtns.add(netLedLabel);
+        netBtnsPanel.add(netActionButton);
+        netBtnsPanel.add(copyIpButton);
+        netBtnsPanel.add(netLedLabel);
 
         g.gridy = 3; g.gridx = 0; g.gridwidth = 4; g.weightx = 1.0;
-        netCard.add(netBtns, g);
+        netClassicInner.add(netBtnsPanel, g);
+        netCard.add(netClassicInner);
+
+        // PvP Room Code + QR Panel (shown only when gameKind == PVP_DUEL)
+        pvpHostQrPanel = buildPvpHostQrSection();
+        pvpHostQrPanel.setVisible(false);
+        pvpClientJoinPanel = buildPvpClientJoinSection();
+        pvpClientJoinPanel.setVisible(false);
+        netCard.add(pvpHostQrPanel);
+        netCard.add(pvpClientJoinPanel);
 
         col.add(netCard);
         col.add(Box.createVerticalStrut(8));
@@ -568,6 +674,21 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
 
         col.add(midStack, BorderLayout.CENTER);
 
+        // Wrap Raid setup in CardLayout so PvP 1v1 swaps cleanly in the center area
+        JPanel raidCenterWrapper = new JPanel(new BorderLayout(0, 8));
+        raidCenterWrapper.setOpaque(false);
+        raidCenterWrapper.add(previewCard, BorderLayout.NORTH);
+        raidCenterWrapper.add(midStack, BorderLayout.CENTER);
+
+        rightCardsLayout = new java.awt.CardLayout();
+        rightCardsPanel = new JPanel(rightCardsLayout);
+        rightCardsPanel.setOpaque(false);
+        rightCardsPanel.add(raidCenterWrapper, "RAID");
+        rightCardsPanel.add(buildPvpRightCard(), "PVP");
+
+        col.removeAll();
+        col.add(rightCardsPanel, BorderLayout.CENTER);
+
         // 4. Bottom Action Strip
         RoundedCard launchBar = new RoundedCard(PANEL_DARK, BORDER_SUBTLE, 14);
         launchBar.setLayout(new BorderLayout(10, 0));
@@ -688,6 +809,18 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
     private void handleLaunchOrReady() {
         SoundEngine.playUiClick();
         applyNameChanges();
+        if (session.isPvpMode()) {
+            if (session.getTransport() == CoopSession.CoopTransport.LAN_CLIENT) {
+                if (!session.isPeerConnected()) {
+                    joinPvpByInput();
+                }
+                return;
+            }
+            if (session.canLaunchPvpSetup()) {
+                session.startPvpSetupAsHost();
+            }
+            return;
+        }
         if (session.getTransport() == CoopSession.CoopTransport.LAN_CLIENT) {
             if (session.isPeerConnected()) {
                 session.setLocalReady(!session.isLocalReady());
@@ -700,6 +833,14 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
         List<Ship> fleet = session.launchMatchAsHost(stagedFleet);
         if (onStartRaid != null) {
             onStartRaid.accept(session, fleet);
+        }
+    }
+
+    @Override
+    public void onPvpSetupStarted() {
+        syncUiFromSession();
+        if (onStartPvpSetup != null) {
+            onStartPvpSetup.run();
         }
     }
 
@@ -737,16 +878,59 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
         try {
             CoopSession.CoopTransport t = session.getTransport();
             CoopSession.CoopConfig cfg = session.getConfig();
+            boolean pvp = session.isPvpMode();
+
+            ((LobbyButton) kindRaidBtn).setBackground(!pvp ? new Color(0x0E3A5C) : new Color(0x0C182E));
+            ((LobbyButton) kindRaidBtn).setForeground(!pvp ? TEXT_PRIMARY : TEXT_MUTED);
+            ((LobbyButton) kindRaidBtn).setOutlineColor(!pvp ? ACCENT_CYAN : BORDER_SUBTLE, !pvp ? 2f : 1f);
+            ((LobbyButton) kindPvpBtn).setBackground(pvp ? new Color(0x0F3D3E) : new Color(0x0C182E));
+            ((LobbyButton) kindPvpBtn).setForeground(pvp ? TEXT_PRIMARY : TEXT_MUTED);
+            ((LobbyButton) kindPvpBtn).setOutlineColor(pvp ? ACCENT_EMERALD : BORDER_SUBTLE, pvp ? 2f : 1f);
+
+            raidTransportGrid.setVisible(!pvp);
+            pvpTransportGrid.setVisible(pvp);
+            if (rightCardsLayout != null && rightCardsPanel != null) {
+                rightCardsLayout.show(rightCardsPanel, pvp ? "PVP" : "RAID");
+            }
+
+            boolean showClassicNet = !pvp;
+            ipHostLabel.setVisible(showClassicNet);
+            hostIpField.setVisible(showClassicNet);
+            portLabel.setVisible(showClassicNet);
+            portField.setVisible(showClassicNet);
+            netBtnsPanel.setVisible(showClassicNet);
+
+            boolean pvpHost = pvp && t == CoopSession.CoopTransport.LAN_HOST;
+            boolean pvpClient = pvp && t == CoopSession.CoopTransport.LAN_CLIENT;
+            pvpHostQrPanel.setVisible(pvpHost);
+            pvpClientJoinPanel.setVisible(pvpClient);
+
+            ((LobbyButton) pvpCreateRoomBtn).setBackground(pvpHost ? new Color(0x0E3A5C) : new Color(0x0C182E));
+            ((LobbyButton) pvpCreateRoomBtn).setForeground(pvpHost ? TEXT_PRIMARY : TEXT_MUTED);
+            ((LobbyButton) pvpCreateRoomBtn).setOutlineColor(pvpHost ? ACCENT_EMERALD : BORDER_SUBTLE, pvpHost ? 2f : 1f);
+            ((LobbyButton) pvpJoinRoomBtn).setBackground(pvpClient ? new Color(0x0E3A5C) : new Color(0x0C182E));
+            ((LobbyButton) pvpJoinRoomBtn).setForeground(pvpClient ? TEXT_PRIMARY : TEXT_MUTED);
+            ((LobbyButton) pvpJoinRoomBtn).setOutlineColor(pvpClient ? ACCENT_CYAN : BORDER_SUBTLE, pvpClient ? 2f : 1f);
 
             for (Map.Entry<CoopSession.CoopTransport, JButton> e : modeButtons.entrySet()) {
                 boolean active = e.getKey() == t;
-                JButton b = e.getValue();
+                LobbyButton b = (LobbyButton) e.getValue();
                 b.setBackground(active ? new Color(0x0E3A5C) : new Color(0x0C182E));
                 b.setForeground(active ? TEXT_PRIMARY : TEXT_MUTED);
-                b.setBorder(BorderFactory.createCompoundBorder(
-                        BorderFactory.createLineBorder(active ? ACCENT_EMERALD : BORDER_SUBTLE, active ? 2 : 1, true),
-                        new EmptyBorder(4, 6, 4, 6)
-                ));
+                b.setBorder(new EmptyBorder(5, 7, 5, 7));
+                b.setOutlineColor(active ? ACCENT_EMERALD : BORDER_SUBTLE, active ? 2f : 1f);
+            }
+
+            if (pvpHost) {
+                String code = session.getRoomCode();
+                String payload = session.getQrPayload();
+                pvpRoomCodeLabel.setText(code);
+                pvpHostAddrLabel.setText(session.getJoinAddressString());
+                if (!payload.equals(lastQrPayload)) {
+                    lastQrPayload = payload;
+                    pvpQrImage = QrCodeUtil.encodeToImage(payload, 5, 3);
+                }
+                if (pvpQrCanvas != null) pvpQrCanvas.repaint();
             }
 
             if (t == CoopSession.CoopTransport.LAN_HOST) {
@@ -778,11 +962,19 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
 
             p1SlotNameLabel.setText(cfg.p1Name());
             p2SlotNameLabel.setText(cfg.p2Name());
-            p1SlotBadgeLabel.setText("● SẴN SÀNG");
+            p1SlotBadgeLabel.setText(pvp ? "● CHỦ PHÒNG" : "● SẴN SÀNG");
             p1SlotBadgeLabel.setForeground(ACCENT_EMERALD);
 
             boolean p2Ok = session.isPeerConnected() && (t != CoopSession.CoopTransport.LAN_CLIENT ? session.isPeerReady() : session.isLocalReady());
-            if (t == CoopSession.CoopTransport.AI_ALLY) {
+            if (pvp) {
+                if (!session.isPeerConnected()) {
+                    p2SlotBadgeLabel.setText("○ ĐANG CHỜ ĐỐI THỦ...");
+                    p2SlotBadgeLabel.setForeground(ACCENT_GOLD);
+                } else {
+                    p2SlotBadgeLabel.setText("● ĐÃ VÀO PHÒNG PVP");
+                    p2SlotBadgeLabel.setForeground(ACCENT_EMERALD);
+                }
+            } else if (t == CoopSession.CoopTransport.AI_ALLY) {
                 p2SlotBadgeLabel.setText("● VEGA AI SẴN SÀNG");
                 p2SlotBadgeLabel.setForeground(ACCENT_EMERALD);
             } else if (t == CoopSession.CoopTransport.HOTSEAT_2P) {
@@ -802,7 +994,8 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
             netLedLabel.setText(session.isPeerConnected() ? "● Đã Nối" : "○ Chờ Nối");
             netLedLabel.setForeground(session.isPeerConnected() ? ACCENT_EMERALD : ACCENT_GOLD);
 
-            headerStatusPill.setText(t.title.toUpperCase() + " · " + (session.isPeerConnected() ? "TRỰC TUYẾN" : "CHỜ BẠN"));
+            String modePrefix = pvp ? (pvpHost ? "PVP TẠO PHÒNG" : "PVP VÀO PHÒNG") : t.title.toUpperCase();
+            headerStatusPill.setText(modePrefix + " · " + (session.isPeerConnected() ? "TRỰC TUYẾN" : "CHỜ BẠN"));
             Color pillCol = session.isPeerConnected() ? ACCENT_EMERALD : ACCENT_GOLD;
             headerStatusPill.setForeground(pillCol);
             headerStatusPill.setBackground(new Color(pillCol.getRed(), pillCol.getGreen(), pillCol.getBlue(), 34));
@@ -816,6 +1009,22 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
             themeCombo.setSelectedItem(cfg.mapTheme());
             seasonCombo.setSelectedItem(cfg.season());
             weatherCombo.setSelectedItem(cfg.weatherMode());
+            if (pvpThemeCombo != null) {
+                pvpThemeCombo.setSelectedItem(cfg.mapTheme());
+                pvpThemeCombo.setEnabled(session.isHostSide());
+            }
+            if (pvpPreviewPlayersLabel != null) {
+                pvpPreviewPlayersLabel.setText(cfg.p1Name() + "  vs  " + cfg.p2Name());
+            }
+            if (pvpPreviewStatusLabel != null) {
+                pvpPreviewStatusLabel.setText(session.isPeerConnected()
+                        ? (session.isHostSide()
+                            ? "Đối thủ đã vào phòng! Chủ phòng bấm 'BẮT ĐẦU (XẾP TÀU)' để bắt đầu."
+                            : "Đã kết nối vào phòng! Đang chờ Chủ phòng bấm Bắt đầu...")
+                        : (session.isHostSide()
+                            ? "Chia sẻ Mã phòng (" + session.getRoomCode() + ") hoặc cho bạn bè quét QR để vào phòng."
+                            : "Nhập Mã phòng hoặc bấm Quét Mã QR để kết nối với Chủ phòng."));
+            }
 
             boolean canEditCfg = session.isHostSide();
             bossCombo.setEnabled(canEditCfg);
@@ -823,14 +1032,32 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
             themeCombo.setEnabled(canEditCfg);
             seasonCombo.setEnabled(canEditCfg);
             weatherCombo.setEnabled(canEditCfg);
-            rerollFleetButton.setEnabled(canEditCfg);
+            rerollFleetButton.setVisible(!pvp);
+            rerollFleetButton.setEnabled(canEditCfg && !pvp);
 
             int scaledHp = (int) Math.round(TitanMode.scaledMaxHp(cfg.boss(), cfg.difficulty()) * (cfg.coopHpPercent() / 100.0));
             configSyncNoteLabel.setText((canEditCfg ? "Host chỉnh · " : "Đồng bộ từ Host · ")
                     + "Boss HP: " + scaledHp);
 
             launchHintLabel.setText(session.getStatusText());
-            if (t == CoopSession.CoopTransport.LAN_CLIENT) {
+            if (pvp) {
+                if (pvpClient) {
+                    if (!session.isPeerConnected()) {
+                        launchOrReadyButton.setText("VÀO PHÒNG PVP");
+                        launchOrReadyButton.setEnabled(true);
+                        launchOrReadyButton.setBackground(new Color(0x0369A1));
+                    } else {
+                        launchOrReadyButton.setText("CHỜ CHỦ PHÒNG BẮT ĐẦU");
+                        launchOrReadyButton.setEnabled(false);
+                        launchOrReadyButton.setBackground(new Color(0x1E293B));
+                    }
+                } else {
+                    boolean canStart = session.canLaunchPvpSetup();
+                    launchOrReadyButton.setText("BẮT ĐẦU (XẾP TÀU)");
+                    launchOrReadyButton.setEnabled(canStart);
+                    launchOrReadyButton.setBackground(canStart ? new Color(0x059669) : new Color(0x1E293B));
+                }
+            } else if (t == CoopSession.CoopTransport.LAN_CLIENT) {
                 if (!session.isPeerConnected()) {
                     launchOrReadyButton.setText("KẾT NỐI HOST");
                     launchOrReadyButton.setEnabled(true);
@@ -856,6 +1083,280 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
         }
     }
 
+    private void selectGameKind(CoopSession.CoopGameKind kind) {
+        if (kind == CoopSession.CoopGameKind.PVP_DUEL) {
+            session.setGameKind(CoopSession.CoopGameKind.PVP_DUEL);
+            if (!session.isNetworkMode() || session.isHostSide()) {
+                int port = parsePortOrDefault(portField.getText());
+                session.startHosting(port, cleanField(p1NameField.getText(), "Đô Đốc P1"));
+            }
+        } else {
+            session.setGameKind(CoopSession.CoopGameKind.BOSS_RAID);
+        }
+        syncUiFromSession();
+    }
+
+    private void preparePvpClientJoinMode() {
+        session.prepareLanClientMode(CoopSession.CoopGameKind.PVP_DUEL);
+        if (pvpJoinErrorLabel != null) pvpJoinErrorLabel.setText(" ");
+        syncUiFromSession();
+    }
+
+    private JPanel buildPvpHostQrSection() {
+        JPanel p = new JPanel(new BorderLayout(10, 4));
+        p.setOpaque(false);
+        p.setBorder(new EmptyBorder(6, 2, 2, 2));
+
+        pvpQrCanvas = new JPanel() {
+            @Override
+            protected void paintComponent(Graphics g) {
+                super.paintComponent(g);
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setColor(Color.WHITE);
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), 8, 8);
+                if (pvpQrImage != null) {
+                    g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+                    g2.drawImage(pvpQrImage, 4, 4, getWidth() - 8, getHeight() - 8, null);
+                }
+                g2.dispose();
+            }
+        };
+        pvpQrCanvas.setOpaque(false);
+        pvpQrCanvas.setPreferredSize(new Dimension(112, 112));
+        pvpQrCanvas.setMinimumSize(new Dimension(112, 112));
+        p.add(pvpQrCanvas, BorderLayout.WEST);
+
+        JPanel info = new JPanel();
+        info.setOpaque(false);
+        info.setLayout(new BoxLayout(info, BoxLayout.Y_AXIS));
+
+        JLabel lbl = mutedLabel("Mã phòng PvP (chia sẻ hoặc quét QR):");
+        pvpRoomCodeLabel = new JLabel(session.getRoomCode());
+        pvpRoomCodeLabel.setFont(new Font("Monospaced", Font.BOLD, 18));
+        pvpRoomCodeLabel.setForeground(ACCENT_EMERALD);
+
+        pvpHostAddrLabel = new JLabel(session.getJoinAddressString());
+        pvpHostAddrLabel.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        pvpHostAddrLabel.setForeground(TEXT_MUTED);
+
+        JPanel btns = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2));
+        btns.setOpaque(false);
+        JButton copyCodeBtn = createPillButton("Chép Mã", new Color(0x1E293B), ACCENT_CYAN, BORDER_SUBTLE);
+        copyCodeBtn.setPreferredSize(new Dimension(84, 26));
+        copyCodeBtn.addActionListener(e -> copyRoomCode());
+        JButton saveQrBtn = createPillButton("Lưu QR", new Color(0x1E293B), ACCENT_EMERALD, BORDER_SUBTLE);
+        saveQrBtn.setPreferredSize(new Dimension(78, 26));
+        saveQrBtn.addActionListener(e -> saveQrImageToFile());
+        JButton copyQrBtn = createPillButton("Chép QR", new Color(0x1E293B), ACCENT_GOLD, BORDER_SUBTLE);
+        copyQrBtn.setPreferredSize(new Dimension(84, 26));
+        copyQrBtn.addActionListener(e -> copyQrImageToClipboard());
+        btns.add(copyCodeBtn);
+        btns.add(saveQrBtn);
+        btns.add(copyQrBtn);
+
+        info.add(lbl);
+        info.add(Box.createVerticalStrut(2));
+        info.add(pvpRoomCodeLabel);
+        info.add(Box.createVerticalStrut(2));
+        info.add(pvpHostAddrLabel);
+        info.add(Box.createVerticalStrut(4));
+        info.add(btns);
+        p.add(info, BorderLayout.CENTER);
+        return p;
+    }
+
+    private JPanel buildPvpClientJoinSection() {
+        JPanel p = new JPanel();
+        p.setOpaque(false);
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        p.setBorder(new EmptyBorder(6, 2, 2, 2));
+
+        JLabel lbl = mutedLabel("Nhập Mã phòng (vd: 2A9K-7MP hoặc IP:Port) hoặc quét QR:");
+        lbl.setAlignmentX(LEFT_ALIGNMENT);
+        p.add(lbl);
+        p.add(Box.createVerticalStrut(4));
+
+        JPanel inputRow = new JPanel(new BorderLayout(6, 0));
+        inputRow.setOpaque(false);
+        inputRow.setAlignmentX(LEFT_ALIGNMENT);
+        inputRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
+        pvpJoinCodeField = createDarkField("");
+        pvpJoinCodeField.setFont(new Font("Monospaced", Font.BOLD, 13));
+        pvpJoinCodeField.addActionListener(e -> joinPvpByInput());
+
+        JButton scanQrBtn = createPillButton("Quét Mã QR", new Color(0x0369A1), TEXT_PRIMARY, ACCENT_CYAN);
+        scanQrBtn.setPreferredSize(new Dimension(112, 28));
+        scanQrBtn.addActionListener(e -> openQrScanner());
+        inputRow.add(pvpJoinCodeField, BorderLayout.CENTER);
+        inputRow.add(scanQrBtn, BorderLayout.EAST);
+        p.add(inputRow);
+        p.add(Box.createVerticalStrut(6));
+
+        JPanel actionRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        actionRow.setOpaque(false);
+        actionRow.setAlignmentX(LEFT_ALIGNMENT);
+        JButton joinBtn = createPillButton("Vào Phòng", new Color(0x059669), TEXT_PRIMARY, ACCENT_EMERALD);
+        joinBtn.setPreferredSize(new Dimension(118, 28));
+        joinBtn.addActionListener(e -> joinPvpByInput());
+        pvpJoinErrorLabel = new JLabel(" ");
+        pvpJoinErrorLabel.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        pvpJoinErrorLabel.setForeground(ACCENT_CORAL);
+        actionRow.add(joinBtn);
+        actionRow.add(pvpJoinErrorLabel);
+        p.add(actionRow);
+        return p;
+    }
+
+    private JPanel buildPvpRightCard() {
+        JPanel wrap = new JPanel(new BorderLayout(0, 8));
+        wrap.setOpaque(false);
+
+        RoundedCard heroCard = new RoundedCard(PANEL_DARK, new Color(56, 189, 248, 120), 14);
+        heroCard.setLayout(new BorderLayout(0, 10));
+        heroCard.setBorder(new EmptyBorder(16, 18, 16, 18));
+
+        JPanel top = new JPanel(new BorderLayout(0, 4));
+        top.setOpaque(false);
+        JLabel badge = new JLabel("CHẾ ĐỘ ĐỐI KHÁNG TRỰC TIẾP 1 VS 1", SwingConstants.CENTER);
+        badge.setFont(new Font("SansSerif", Font.BOLD, 11));
+        badge.setForeground(ACCENT_CYAN);
+        pvpPreviewPlayersLabel = new JLabel("Đô Đốc P1  vs  Đang chờ đối thủ...", SwingConstants.CENTER);
+        pvpPreviewPlayersLabel.setFont(new Font("SansSerif", Font.BOLD, 20));
+        pvpPreviewPlayersLabel.setForeground(TEXT_PRIMARY);
+        pvpPreviewStatusLabel = new JLabel("Tạo phòng lấy Mã/QR hoặc quét QR để tham gia.", SwingConstants.CENTER);
+        pvpPreviewStatusLabel.setFont(new Font("SansSerif", Font.PLAIN, 12));
+        pvpPreviewStatusLabel.setForeground(ACCENT_GOLD);
+        top.add(badge, BorderLayout.NORTH);
+        top.add(pvpPreviewPlayersLabel, BorderLayout.CENTER);
+        top.add(pvpPreviewStatusLabel, BorderLayout.SOUTH);
+        heroCard.add(top, BorderLayout.NORTH);
+
+        JPanel steps = new JPanel(new GridLayout(4, 1, 0, 8));
+        steps.setOpaque(false);
+        steps.add(makePvpStepBox("Bước 1 · Tạo & Vào phòng", "Chủ phòng tạo phòng để nhận Mã phòng & QR Code; người chơi kia nhập Mã hoặc bấm Quét Mã QR.", ACCENT_CYAN));
+        steps.add(makePvpStepBox("Bước 2 · Chủ phòng Bắt đầu", "Khi cả 2 người đã vào phòng, Chủ phòng bấm 'BẮT ĐẦU (XẾP TÀU)' để cùng bước vào màn hình triển khai hạm đội.", ACCENT_EMERALD));
+        steps.add(makePvpStepBox("Bước 3 · Xếp tàu & Sẵn sàng", "Mỗi bên tự sắp xếp 5 chiến hạm lên bảng 10×10 rồi bấm 'Sẵn sàng'. Đủ 2 bên sẵn sàng sẽ tự động vào trận.", ACCENT_GOLD));
+        steps.add(makePvpStepBox("Bước 4 · Đấu 2 bảng trống", "Màn hình trận đấu gồm 2 vùng ô vuông trống trơn không hiện tàu của nhau; ai phá vỡ hết 5 tàu đối phương trước thắng!", ACCENT_CORAL));
+        heroCard.add(steps, BorderLayout.CENTER);
+
+        pvpThemeCombo = createStyledCombo(OceanMapBackdrop.MapTheme.values());
+        pvpThemeCombo.addActionListener(e -> {
+            if (updatingUi || !session.isHostSide()) return;
+            OceanMapBackdrop.MapTheme sel = (OceanMapBackdrop.MapTheme) pvpThemeCombo.getSelectedItem();
+            CoopSession.CoopConfig cur = session.getConfig();
+            session.updateHostConfig(new CoopSession.CoopConfig(
+                    cur.boss(), cur.difficulty(), sel, cur.season(), cur.weatherMode(),
+                    cur.p1Name(), cur.p2Name(), cur.coopHpPercent()
+            ));
+        });
+        JPanel foot = new JPanel(new BorderLayout(10, 0));
+        foot.setOpaque(false);
+        foot.add(labeledCombo("Nền Hải Đồ:", pvpThemeCombo), BorderLayout.WEST);
+        heroCard.add(foot, BorderLayout.SOUTH);
+
+        wrap.add(heroCard, BorderLayout.CENTER);
+        return wrap;
+    }
+
+    private JPanel makePvpStepBox(String title, String desc, Color accent) {
+        RoundedCard card = new RoundedCard(PANEL_INNER, new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), 110), 10);
+        card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
+        card.setBorder(new EmptyBorder(7, 11, 7, 11));
+        JLabel t = new JLabel(title);
+        t.setFont(new Font("SansSerif", Font.BOLD, 12));
+        t.setForeground(accent);
+        HomeScreenPanel.WrappedTextLabel d = new HomeScreenPanel.WrappedTextLabel(
+                new Font("SansSerif", Font.PLAIN, 11),
+                new Color(0xCBD5E1)
+        );
+        d.setText(desc);
+        card.add(t);
+        card.add(Box.createVerticalStrut(2));
+        card.add(d);
+        return card;
+    }
+
+    private void joinPvpByInput() {
+        SoundEngine.playUiClick();
+        applyNameChanges();
+        String raw = pvpJoinCodeField != null ? pvpJoinCodeField.getText() : "";
+        try {
+            PvpRoomCode.DecodedEndpoint ep = PvpRoomCode.decode(raw);
+            if (pvpJoinErrorLabel != null) {
+                pvpJoinErrorLabel.setForeground(ACCENT_EMERALD);
+                pvpJoinErrorLabel.setText("Đang kết nối tới " + ep.hostIp() + ":" + ep.port() + "...");
+            }
+            session.setGameKind(CoopSession.CoopGameKind.PVP_DUEL);
+            session.connectToHost(ep.hostIp(), ep.port(), cleanField(p2NameField.getText(), "Bạn Bè P2"));
+        } catch (IllegalArgumentException ex) {
+            if (pvpJoinErrorLabel != null) {
+                pvpJoinErrorLabel.setForeground(ACCENT_CORAL);
+                pvpJoinErrorLabel.setText(ex.getMessage());
+            }
+        }
+    }
+
+    private void openQrScanner() {
+        SoundEngine.playUiClick();
+        PvpRoomCode.DecodedEndpoint ep = QrScannerDialog.showDialog(this);
+        if (ep == null) return;
+        if (pvpJoinCodeField != null) {
+            pvpJoinCodeField.setText(ep.roomCode());
+        }
+        applyNameChanges();
+        if (pvpJoinErrorLabel != null) {
+            pvpJoinErrorLabel.setForeground(ACCENT_EMERALD);
+            pvpJoinErrorLabel.setText("Đã quét mã " + ep.roomCode() + " — đang vào phòng...");
+        }
+        session.setGameKind(CoopSession.CoopGameKind.PVP_DUEL);
+        session.connectToHost(ep.hostIp(), ep.port(), cleanField(p2NameField.getText(), "Bạn Bè P2"));
+    }
+
+    private void copyRoomCode() {
+        SoundEngine.playUiClick();
+        String code = session.getRoomCode();
+        try {
+            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(code), null);
+            session.sendChat("Đã chép Mã phòng PvP: " + code);
+        } catch (Exception ignored) {}
+    }
+
+    private void saveQrImageToFile() {
+        SoundEngine.playUiClick();
+        if (pvpQrImage == null) return;
+        javax.swing.JFileChooser fc = new javax.swing.JFileChooser();
+        fc.setDialogTitle("Lưu ảnh QR phòng PvP");
+        fc.setSelectedFile(new java.io.File("battleship-pvp-" + session.getRoomCode() + ".png"));
+        if (fc.showSaveDialog(this) != javax.swing.JFileChooser.APPROVE_OPTION) return;
+        try {
+            java.io.File out = fc.getSelectedFile();
+            javax.imageio.ImageIO.write(pvpQrImage, "PNG", out);
+            session.sendChat("Đã lưu ảnh QR: " + out.getName());
+        } catch (Exception ignored) {}
+    }
+
+    private void copyQrImageToClipboard() {
+        SoundEngine.playUiClick();
+        if (pvpQrImage == null) return;
+        try {
+            java.awt.datatransfer.Transferable t = new java.awt.datatransfer.Transferable() {
+                @Override public java.awt.datatransfer.DataFlavor[] getTransferDataFlavors() {
+                    return new java.awt.datatransfer.DataFlavor[] { java.awt.datatransfer.DataFlavor.imageFlavor };
+                }
+                @Override public boolean isDataFlavorSupported(java.awt.datatransfer.DataFlavor flavor) {
+                    return java.awt.datatransfer.DataFlavor.imageFlavor.equals(flavor);
+                }
+                @Override public Object getTransferData(java.awt.datatransfer.DataFlavor flavor)
+                        throws java.awt.datatransfer.UnsupportedFlavorException {
+                    if (!isDataFlavorSupported(flavor)) throw new java.awt.datatransfer.UnsupportedFlavorException(flavor);
+                    return pvpQrImage;
+                }
+            };
+            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(t, null);
+            session.sendChat("Đã sao chép ảnh QR vào Clipboard!");
+        } catch (Exception ignored) {}
+    }
+
     private static JLabel mutedLabel(String text) {
         JLabel l = new JLabel(text);
         l.setFont(new Font("SansSerif", Font.PLAIN, 11));
@@ -865,6 +1366,9 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
 
     private static JTextField createDarkField(String initial) {
         JTextField tf = new JTextField(initial);
+        // Use Swing's flat delegate so the Windows native look and feel cannot force a white field.
+        tf.setUI(new BasicTextFieldUI());
+        tf.setOpaque(true);
         tf.setFont(new Font("SansSerif", Font.PLAIN, 12));
         tf.setBackground(new Color(0x071224));
         tf.setForeground(TEXT_PRIMARY);
@@ -877,12 +1381,73 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
     }
 
     private static <T> JComboBox<T> createStyledCombo(T[] items) {
-        JComboBox<T> cb = new JComboBox<>(new DefaultComboBoxModel<>(items));
+        JComboBox<T> cb = new DarkComboBox<>(new DefaultComboBoxModel<>(items));
+        // The system combo-box delegate paints a white native surface on Windows even after
+        // setBackground(); the custom component paints the selected value directly and keeps
+        // the basic delegate only for popup behavior and layout.
+        cb.setOpaque(true);
         cb.setFont(new Font("SansSerif", Font.BOLD, 11));
         cb.setBackground(new Color(0x0B1930));
         cb.setForeground(TEXT_PRIMARY);
         cb.setFocusable(false);
+        cb.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER_SUBTLE, 1, true),
+                new EmptyBorder(2, 7, 2, 2)
+        ));
+        cb.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public java.awt.Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                                                                    boolean selected, boolean cellHasFocus) {
+                super.getListCellRendererComponent(list, value, index, selected, cellHasFocus);
+                setOpaque(true);
+                if (index < 0) {
+                    setBackground(cb.isEnabled() ? new Color(0x0B1930) : CONTROL_DISABLED_BG);
+                    setForeground(cb.isEnabled() ? TEXT_PRIMARY : CONTROL_DISABLED_FG);
+                } else {
+                    setBackground(selected ? new Color(0x075985) : new Color(0x0B1930));
+                    setForeground(selected ? Color.WHITE : TEXT_PRIMARY);
+                }
+                setBorder(new EmptyBorder(5, 7, 5, 7));
+                return this;
+            }
+        });
         return cb;
+    }
+
+    /** Combo-box surface rendered directly so no look-and-feel can substitute a white value field. */
+    private static final class DarkComboBox<T> extends JComboBox<T> {
+        DarkComboBox(DefaultComboBoxModel<T> model) {
+            super(model);
+            setUI(new DarkComboBoxUI());
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g2 = (Graphics2D) graphics.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            int w = getWidth();
+            int h = getHeight();
+            if (w > 1 && h > 1) {
+                Color fill = isEnabled() ? getBackground() : CONTROL_DISABLED_BG;
+                if (isPopupVisible() && isEnabled()) fill = blend(fill, new Color(0x164A70), 0.28f);
+                g2.setColor(fill);
+                g2.fillRoundRect(0, 0, w - 1, h - 1, 10, 10);
+                g2.setColor(isEnabled() ? new Color(0x2B4F73) : CONTROL_DISABLED_BORDER);
+                g2.setStroke(new BasicStroke(1f));
+                g2.drawRoundRect(0, 0, w - 1, h - 1, 10, 10);
+
+                Object selected = getSelectedItem();
+                if (selected != null) {
+                    g2.setFont(getFont());
+                    g2.setColor(isEnabled() ? TEXT_PRIMARY : CONTROL_DISABLED_FG);
+                    FontMetrics metrics = g2.getFontMetrics();
+                    g2.clipRect(8, 0, Math.max(0, w - 43), h);
+                    g2.drawString(selected.toString(), 12,
+                            (h - metrics.getHeight()) / 2 + metrics.getAscent());
+                }
+            }
+            g2.dispose();
+        }
     }
 
     private static JPanel labeledCombo(String label, JComboBox<?> combo) {
@@ -898,17 +1463,116 @@ public final class CoopLobbyPanel extends JPanel implements CoopSession.CoopList
     }
 
     private static JButton createPillButton(String text, Color bg, Color fg, Color border) {
-        JButton b = new JButton(text);
+        LobbyButton b = new LobbyButton(text);
         b.setFont(new Font("SansSerif", Font.BOLD, 11));
         b.setBackground(bg);
         b.setForeground(fg);
         b.setFocusPainted(false);
         b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        b.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(border, 1, true),
-                new EmptyBorder(4, 10, 4, 10)
-        ));
+        b.setBorder(new EmptyBorder(5, 11, 5, 11));
+        b.setOutlineColor(border, 1f);
         return b;
+    }
+
+    /** Rounded, palette-controlled button that remains consistent under the Windows system LAF. */
+    private static final class LobbyButton extends JButton {
+        private Color outline = BORDER_SUBTLE;
+        private float outlineWidth = 1f;
+
+        LobbyButton(String text) {
+            super(text);
+            setUI(new LobbyButtonUI());
+            setContentAreaFilled(false);
+            setOpaque(false);
+            setRolloverEnabled(true);
+        }
+
+        void setOutlineColor(Color color, float width) {
+            outline = color == null ? BORDER_SUBTLE : color;
+            outlineWidth = width;
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g2 = (Graphics2D) graphics.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            int w = getWidth();
+            int h = getHeight();
+            if (w > 1 && h > 1) {
+                Color fill = isEnabled() ? getBackground() : CONTROL_DISABLED_BG;
+                if (isEnabled() && getModel().isPressed()) {
+                    fill = blend(fill, BG_OUTER, 0.22f);
+                } else if (isEnabled() && getModel().isRollover()) {
+                    fill = blend(fill, Color.WHITE, 0.09f);
+                }
+                g2.setColor(fill);
+                g2.fillRoundRect(0, 0, w - 1, h - 1, 11, 11);
+                g2.setColor(isEnabled() ? outline : CONTROL_DISABLED_BORDER);
+                g2.setStroke(new BasicStroke(isEnabled() ? outlineWidth : 1f));
+                g2.drawRoundRect(0, 0, w - 1, h - 1, 11, 11);
+            }
+            g2.dispose();
+            super.paintComponent(graphics);
+        }
+    }
+
+    private static final class LobbyButtonUI extends BasicButtonUI {
+        @Override
+        protected void paintText(Graphics graphics, AbstractButton button, Rectangle textRect, String text) {
+            if (button.isEnabled()) {
+                super.paintText(graphics, button, textRect, text);
+                return;
+            }
+            Color previous = graphics.getColor();
+            graphics.setColor(CONTROL_DISABLED_FG);
+            View htmlView = (View) button.getClientProperty(BasicHTML.propertyKey);
+            if (htmlView != null) {
+                htmlView.paint(graphics, textRect);
+            } else {
+                graphics.drawString(text, textRect.x, textRect.y + graphics.getFontMetrics().getAscent());
+            }
+            graphics.setColor(previous);
+        }
+    }
+
+    /** Basic combo-box delegate with a dark arrow well instead of a native white button. */
+    private static final class DarkComboBoxUI extends BasicComboBoxUI {
+        @Override
+        protected JButton createArrowButton() {
+            return new ComboArrowButton();
+        }
+    }
+
+    private static final class ComboArrowButton extends JButton {
+        ComboArrowButton() {
+            super("▾");
+            setUI(new LobbyButtonUI());
+            setFont(new Font("SansSerif", Font.BOLD, 12));
+            setForeground(ACCENT_CYAN);
+            setBorder(new EmptyBorder(0, 8, 0, 8));
+            setFocusPainted(false);
+            setContentAreaFilled(false);
+            setOpaque(false);
+        }
+
+        @Override
+        protected void paintComponent(Graphics graphics) {
+            Graphics2D g2 = (Graphics2D) graphics.create();
+            g2.setColor(isEnabled() ? new Color(0x132743) : CONTROL_DISABLED_BG);
+            g2.fillRect(0, 0, getWidth(), getHeight());
+            g2.setColor(BORDER_SUBTLE);
+            g2.drawLine(0, 3, 0, getHeight() - 4);
+            g2.dispose();
+            super.paintComponent(graphics);
+        }
+    }
+
+    private static Color blend(Color base, Color tint, float amount) {
+        int r = Math.round(base.getRed() * (1f - amount) + tint.getRed() * amount);
+        int g = Math.round(base.getGreen() * (1f - amount) + tint.getGreen() * amount);
+        int b = Math.round(base.getBlue() * (1f - amount) + tint.getBlue() * amount);
+        return new Color(r, g, b);
     }
 
     private static String cleanField(String raw, String fallback) {

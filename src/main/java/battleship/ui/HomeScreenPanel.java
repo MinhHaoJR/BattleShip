@@ -63,8 +63,8 @@ public final class HomeScreenPanel extends JPanel {
         ),
         COOP(
                 "CO-OP BẠN BÈ",
-                "Cùng bạn bè đánh Boss Titan (LAN · 2P Chung Máy · AI) & Song Long Hợp Kích.",
-                "MỚI · 2P LAN",
+                "Đấu Boss Titan cùng bạn (LAN · 2P · AI) hoặc Đối Kháng PvP 1v1 qua Mã Phòng / Quét QR.",
+                "LAN · PVP QR",
                 "home_badge_coop",
                 new Color(0x34D399)
         ),

@@ -127,6 +127,24 @@ public class GamePanel extends JPanel {
     private final CoopSession coopSession;
     private final Runnable onBackToCoopLobby;
     private CoopSession.CoopListener coopPacketListener;
+    private final boolean pvpMode;
+    private final Runnable onPvpRematchToSetup;
+    private final Runnable onBackToPvpLobby;
+    private final CellState[][] pvpMyViewGrid = new CellState[Board.SIZE][Board.SIZE];
+    private final CellState[][] pvpEnemyViewGrid = new CellState[Board.SIZE][Board.SIZE];
+    private Board pvpHostP1Board;
+    private Board pvpHostP2Board;
+    private int pvpTurnPlayer = 1;
+    private boolean pvpAwaitingAck;
+    private int pvpMyShots;
+    private int pvpMyHits;
+    private int pvpOppShots;
+    private int pvpOppHits;
+    private int pvpMyAliveShips = ShipType.values().length;
+    private int pvpOppAliveShips = ShipType.values().length;
+    private int pvpWinnerIdx;
+    private TacticalButton pvpRematchModalBtn;
+    private JLabel pvpModalVoteLabel;
     private final Timer coopAiTimer;
     private int coopSynergyPct;
     private int coopSynergyUsedCount;
@@ -144,18 +162,21 @@ public class GamePanel extends JPanel {
     private TacticalButton sandboxCounterBtn;
 
     public GamePanel(Game game, Runnable onNewGame) {
-        this(Objects.requireNonNull(game, "game"), onNewGame, false, false, null, null, null, null, null, null, null);
+        this(Objects.requireNonNull(game, "game"), onNewGame, false, false, null, null, null, null, null, null, null,
+                false, 1, null, null);
     }
 
     public static GamePanel createSandbox(List<Ship> playerShips, Runnable onNewGame) {
-        return new GamePanel(null, onNewGame, true, false, playerShips, null, null, null, null, null, null);
+        return new GamePanel(null, onNewGame, true, false, playerShips, null, null, null, null, null, null,
+                false, 1, null, null);
     }
 
     public static GamePanel createTitanBattle(List<Ship> playerShips, TitanMode.TitanBoss boss, Runnable onNewGame) {
         TitanMode.TitanBoss chosen = boss != null ? boss : TitanMode.TitanBoss.GODZILLA;
         TitanMode.setActiveBoss(chosen);
         ZombieMode.setGameMode(ZombieMode.GameMode.TITAN);
-        return new GamePanel(null, onNewGame, false, true, playerShips, chosen, null, null, null, null, null);
+        return new GamePanel(null, onNewGame, false, true, playerShips, chosen, null, null, null, null, null,
+                false, 1, null, null);
     }
 
     public static GamePanel createCoopTitanBattle(
@@ -173,7 +194,25 @@ public class GamePanel extends JPanel {
         TitanMode.setBossRushEnabled(false);
         ZombieMode.setGameMode(ZombieMode.GameMode.TITAN);
         return new GamePanel(null, onBackToCoopLobby, false, true, playerShips, cfg.boss(),
-                null, null, null, active, onBackToCoopLobby);
+                null, null, null, active, onBackToCoopLobby, false, 1, null, null);
+    }
+
+    public static GamePanel createPvpBattle(
+            CoopSession session,
+            int firstTurnPlayer,
+            Runnable onRematchToSetup,
+            Runnable onBackToLobby
+    ) {
+        CoopSession active = Objects.requireNonNull(session, "session");
+        CoopSession.CoopConfig cfg = active.getConfig();
+        OceanMapBackdrop.setMapTheme(cfg.mapTheme());
+        OceanMapBackdrop.setSeason(cfg.season());
+        OceanMapBackdrop.setWeatherMode(cfg.weatherMode());
+        TitanMode.setBossRushEnabled(false);
+        ZombieMode.setGameMode(ZombieMode.GameMode.CLASSIC);
+        return new GamePanel(null, onBackToLobby, false, false, null, null,
+                null, null, null, active, onBackToLobby,
+                true, firstTurnPlayer, onRematchToSetup, onBackToLobby);
     }
 
     public static GamePanel createCampaignBattle(
@@ -192,12 +231,14 @@ public class GamePanel extends JPanel {
             TitanMode.setActiveBoss(boss);
             TitanMode.setDifficulty(target.bossDifficulty());
             ZombieMode.setGameMode(ZombieMode.GameMode.TITAN);
-            return new GamePanel(null, onBackToMap, false, true, playerShips, boss, target, onNextStage, onBackToMap, null, null);
+            return new GamePanel(null, onBackToMap, false, true, playerShips, boss, target, onNextStage, onBackToMap, null, null,
+                    false, 1, null, null);
         }
         ZombieMode.setGameMode(target.ruleType() == CampaignMode.StageRuleType.ZOMBIE_ASSAULT
                 ? ZombieMode.GameMode.ZOMBIE
                 : ZombieMode.GameMode.CLASSIC);
-        return new GamePanel(null, onBackToMap, false, false, playerShips, null, target, onNextStage, onBackToMap, null, null);
+        return new GamePanel(null, onBackToMap, false, false, playerShips, null, target, onNextStage, onBackToMap, null, null,
+                false, 1, null, null);
     }
 
     private GamePanel(
@@ -211,7 +252,11 @@ public class GamePanel extends JPanel {
             Consumer<CampaignMode.CampaignStage> onNextCampaignStage,
             Runnable onBackToCampaignMap,
             CoopSession coopSession,
-            Runnable onBackToCoopLobby
+            Runnable onBackToCoopLobby,
+            boolean pvpMode,
+            int pvpFirstTurn,
+            Runnable onPvpRematchToSetup,
+            Runnable onBackToPvpLobby
     ) {
         this.game = game;
         this.sandboxMode = sandboxMode;
@@ -221,9 +266,13 @@ public class GamePanel extends JPanel {
         this.onNextCampaignStage = onNextCampaignStage;
         this.onBackToCampaignMap = onBackToCampaignMap;
         this.coopSession = coopSession;
-        this.coopMode = coopSession != null && titanBattleMode;
+        this.pvpMode = pvpMode && coopSession != null;
+        this.coopMode = coopSession != null && titanBattleMode && !this.pvpMode;
         this.onBackToCoopLobby = onBackToCoopLobby;
-        this.bossRushActive = !this.campaignMode && !this.coopMode && titanBattleMode && TitanMode.isBossRushEnabled();
+        this.onPvpRematchToSetup = onPvpRematchToSetup;
+        this.onBackToPvpLobby = onBackToPvpLobby;
+        this.pvpTurnPlayer = (pvpFirstTurn == 2) ? 2 : 1;
+        this.bossRushActive = !this.campaignMode && !this.coopMode && !this.pvpMode && titanBattleMode && TitanMode.isBossRushEnabled();
         this.sandbox = sandboxMode ? new SandboxController(initialPlayerShips) : null;
         this.campaignCtrl = (this.campaignMode && !titanBattleMode)
                 ? new CampaignBattleController(initialPlayerShips, campaignStage)
@@ -236,6 +285,14 @@ public class GamePanel extends JPanel {
                                 ? campaignStage.bossDifficulty()
                                 : (titanBattleMode ? TitanMode.getDifficulty() : TitanMode.TitanDifficulty.NORMAL))
                 : null;
+        if (this.pvpMode) {
+            SandboxController.clearGrid(pvpMyViewGrid);
+            SandboxController.clearGrid(pvpEnemyViewGrid);
+            if (coopSession.isHostSide()) {
+                this.pvpHostP1Board = coopSession.buildHostPvpBoard(1);
+                this.pvpHostP2Board = coopSession.buildHostPvpBoard(2);
+            }
+        }
         OceanMapBackdrop.setTitanPhase2(false);
         if (this.titan != null) {
             if (this.campaignMode && campaignStage.bossHpOverride() > 0) {
@@ -263,7 +320,21 @@ public class GamePanel extends JPanel {
         add(createStatusBar(), BorderLayout.NORTH);
         JPanel boards = new JPanel(new GridLayout(1, 2, UiTokens.SPACE_LG, 0));
         boards.setOpaque(false);
-        if (sandboxMode) {
+        if (this.pvpMode) {
+            String p1Name = coopSession.getConfig().p1Name();
+            String p2Name = coopSession.getConfig().p2Name();
+            String myTitle = coopSession.isHostSide() ? ("Hải đồ " + p1Name + " (Bạn)") : ("Hải đồ " + p2Name + " (Bạn)");
+            String oppTitle = coopSession.isHostSide() ? ("Hải đồ " + p2Name + " (Đối thủ)") : ("Hải đồ " + p1Name + " (Đối thủ)");
+            playerBoardPanel = new BoardPanel(null, myTitle, false);
+            playerBoardPanel.setCellStateOverride(pvpMyViewGrid);
+            playerBoardPanel.setKnownShips(List.of());
+            playerBoardPanel.setShowShips(false);
+            playerBoardPanel.setInteractive(false);
+            computerBoardPanel = new BoardPanel(null, oppTitle, false);
+            computerBoardPanel.setCellStateOverride(pvpEnemyViewGrid);
+            computerBoardPanel.setKnownShips(List.of());
+            computerBoardPanel.setShowShips(false);
+        } else if (sandboxMode) {
             playerBoardPanel = new BoardPanel(null, "Hạm đội của bạn (Click ô = Khiên)", true);
             playerBoardPanel.setCellStateOverride(sandbox.getPlayerGrid());
             playerBoardPanel.setKnownShips(sandbox.getPlayerShips());
@@ -352,7 +423,46 @@ public class GamePanel extends JPanel {
                 openCampaignStoryCutscene(StoryMode.introEpisodeForStage(campaignStage));
             }
         }
-        if (sandboxMode) {
+        if (this.pvpMode) {
+            coopPacketListener = new CoopSession.CoopListener() {
+                @Override public void onPacketReceived(String cmd, String[] args) {
+                    handlePvpNetworkPacket(cmd, args);
+                }
+                @Override public void onStateChanged() {
+                    if (gameOver && pvpModalVoteLabel != null && coopSession != null) {
+                        boolean meVoted = coopSession.isPvpLocalRematchVoted();
+                        boolean oppVoted = coopSession.isPvpOpponentRematchVoted();
+                        if (meVoted && !oppVoted) {
+                            pvpModalVoteLabel.setText("Bạn đã chọn Chơi lại — đang chờ đối thủ đồng ý...");
+                        } else if (!meVoted && oppVoted) {
+                            pvpModalVoteLabel.setText("Đối thủ muốn Chơi lại — bấm 'Chơi lại' để xếp tàu mới!");
+                        }
+                    }
+                }
+                @Override public void onPvpRematchStarted() {
+                    stopAllTimers();
+                    if (onPvpRematchToSetup != null) onPvpRematchToSetup.run();
+                }
+                @Override public void onDisconnected(String reason) {
+                    if (!gameOver) {
+                        gameOver = true;
+                        turnLocked = true;
+                        computerBoardPanel.setInteractive(false);
+                        showMessage("ĐỐI THỦ ĐÃ RỜI PHÒNG (" + reason + ").", UiTokens.STATUS_DANGER);
+                        SoundEngine.playGameOver(true);
+                        raidModalPanel.showPvpDebrief(true, "Đối thủ đã rời trận — Bạn thắng mặc định!");
+                    } else if (pvpRematchModalBtn != null) {
+                        pvpRematchModalBtn.setEnabled(false);
+                        if (pvpModalVoteLabel != null) {
+                            pvpModalVoteLabel.setText("Đối thủ đã thoát phòng — bấm Kết thúc để về sảnh.");
+                        }
+                    }
+                }
+            };
+            coopSession.addListener(coopPacketListener);
+            SoundEngine.refreshThemeMusic();
+            syncPvpTurnUi();
+        } else if (sandboxMode) {
             showMessage("SANDBOX SẴN SÀNG — Hải Năng ∞! Click hải đồ địch để bắn, click ô tàu mình để bật/tắt Khiên 3D.",
                     UiTokens.ACCENT_SIGNAL);
         } else if (titanBattleMode) {
@@ -542,13 +652,19 @@ public class GamePanel extends JPanel {
             combatActions.add(raidGuideButton);
             combatActions.add(javax.swing.Box.createHorizontalStrut(5));
         }
-        TacticalButton newGameButton = new TacticalButton(sandboxMode ? "Về Bố Trí" : "Ván mới", false);
+        TacticalButton newGameButton = new TacticalButton(pvpMode ? "Kết thúc" : (sandboxMode ? "Về Bố Trí" : "Ván mới"), false);
         newGameButton.setPreferredSize(new Dimension(newGameButton.getPreferredSize().width, UiTokens.CHIP_HEIGHT));
         newGameButton.setMinimumSize(newGameButton.getPreferredSize());
         newGameButton.setMaximumSize(newGameButton.getPreferredSize());
         newGameButton.addActionListener(event -> requestNewGame());
         combatActions.add(newGameButton);
         topRow.add(combatActions, BorderLayout.EAST);
+
+        if (pvpMode) {
+            superShipButton.setVisible(false);
+            shieldDemoButton.setVisible(false);
+            demoFxButton.setVisible(false);
+        }
 
         // Second Row: 5 Map Themes, 4 Seasons, Weather, Game Mode + Active Patrolling Dragon badge
         JPanel worldRow = new JPanel(new BorderLayout(UiTokens.SPACE_SM, 0));
@@ -639,8 +755,10 @@ public class GamePanel extends JPanel {
         worldRow.add(dragonBannerLabel, BorderLayout.CENTER);
 
         bar.add(topRow);
-        bar.add(javax.swing.Box.createVerticalStrut(4));
-        bar.add(worldRow);
+        if (!pvpMode) {
+            bar.add(javax.swing.Box.createVerticalStrut(4));
+            bar.add(worldRow);
+        }
         if (sandboxMode) {
             bar.add(javax.swing.Box.createVerticalStrut(4));
             bar.add(createSandboxControlRow());
@@ -784,6 +902,17 @@ public class GamePanel extends JPanel {
         titanRow.setAlignmentX(LEFT_ALIGNMENT);
         titanRow.setVisible(ZombieMode.isTitanMode());
         selectors.add(titanRow);
+        if (pvpMode) {
+            manaRow.setVisible(false);
+            costLabel.setVisible(false);
+            comboLabel.setText("Chế độ PvP 1v1 · Hai vùng ô vuông ẩn tàu · Ô đỏ: Trúng · Ô xám: Trượt");
+            comboLabel.setForeground(UiTokens.ACCENT_SIGNAL);
+            selectors.setVisible(false);
+            JLabel pvpRules = new JLabel("Lần lượt mỗi người bắn 1 ô vào vùng biển đối thủ — phá hết 5 tàu trước sẽ thắng!");
+            pvpRules.setFont(UiTokens.FONT_META);
+            pvpRules.setForeground(UiTokens.TEXT_MUTED);
+            bar.add(pvpRules, BorderLayout.EAST);
+        }
         bar.add(selectors, BorderLayout.CENTER);
         return bar;
     }
@@ -972,6 +1101,21 @@ public class GamePanel extends JPanel {
     }
 
     private void updateTargetPreview(int row, int col) {
+        if (pvpMode) {
+            if (row < 0 || col < 0 || gameOver || pvpAwaitingAck
+                    || pvpTurnPlayer != coopSession.localPlayerIndex()) {
+                computerBoardPanel.clearTargetPreview();
+                return;
+            }
+            if (pvpEnemyViewGrid[row][col] != CellState.EMPTY) {
+                computerBoardPanel.clearTargetPreview();
+                showMessage("Ô " + coordinate(row, col) + " đã bắn rồi — hãy chọn ô trống khác.", UiTokens.STATUS_WARNING);
+                return;
+            }
+            computerBoardPanel.setTargetPreview(List.of(new int[]{row, col}), UiTokens.ACCENT_SIGNAL);
+            showMessage("Bắn ô " + coordinate(row, col) + " trên hải đồ đối thủ (Click để khai hỏa)", UiTokens.TEXT_PRIMARY);
+            return;
+        }
         if (row < 0 || col < 0) {
             computerBoardPanel.clearTargetPreview();
             if (!turnLocked && !gameOver) {
@@ -1060,6 +1204,10 @@ public class GamePanel extends JPanel {
     private void fireAt(int row, int col) {
         if (gameOver || superShipCutscenePlaying || fxOverlay.isBossCityRampageActive()
                 || fxOverlay.isTitanSkillPovActive() || fxOverlay.isShipSkillCutsceneActive()) return;
+        if (pvpMode) {
+            executePvpShot(row, col);
+            return;
+        }
         if (!titanBattleMode && turnLocked) return;
         if (hyperCannonArmed && superShipActive) {
             executeHyperionCannon(row, col);
@@ -1087,6 +1235,216 @@ public class GamePanel extends JPanel {
         } else {
             executeComboStrike(row, col);
         }
+    }
+
+    private void executePvpShot(int row, int col) {
+        if (!pvpMode || gameOver || coopSession == null || pvpAwaitingAck) return;
+        int myIdx = coopSession.localPlayerIndex();
+        if (pvpTurnPlayer != myIdx) {
+            showMessage("Chưa tới lượt bạn — hãy chờ đối thủ khai hỏa.", UiTokens.STATUS_WARNING);
+            return;
+        }
+        if (row < 0 || row >= Board.SIZE || col < 0 || col >= Board.SIZE) return;
+        if (pvpEnemyViewGrid[row][col] != CellState.EMPTY) {
+            showMessage("Ô " + coordinate(row, col) + " đã bắn rồi — hãy chọn ô khác.", UiTokens.STATUS_WARNING);
+            return;
+        }
+
+        if (!coopSession.isHostSide()) {
+            pvpAwaitingAck = true;
+            computerBoardPanel.setInteractive(false);
+            computerBoardPanel.clearTargetPreview();
+            SoundEngine.playWeaponMagicLaunch(CombatLoadout.WeaponOption.CANNON, CombatLoadout.MagicOption.NONE);
+            showMessage("Đang khai hỏa về " + coordinate(row, col) + "...", UiTokens.ACCENT_SIGNAL);
+            coopSession.sendPacket("PVP_FIRE", row, col);
+            return;
+        }
+
+        resolvePvpShotOnHost(1, row, col);
+    }
+
+    private void resolvePvpShotOnHost(int shooterIdx, int row, int col) {
+        if (!pvpMode || !coopSession.isHostSide() || gameOver) return;
+        if (pvpTurnPlayer != shooterIdx || row < 0 || row >= Board.SIZE || col < 0 || col >= Board.SIZE) {
+            if (shooterIdx == 2) coopSession.sendPacket("PVP_SHOT_REJECT", "INVALID");
+            return;
+        }
+        Board targetBoard = (shooterIdx == 1) ? pvpHostP2Board : pvpHostP1Board;
+        if (targetBoard == null) return;
+
+        ShotResult res = targetBoard.fire(row, col);
+        if (res == ShotResult.ALREADY_SHOT) {
+            if (shooterIdx == 2) coopSession.sendPacket("PVP_SHOT_REJECT", "ALREADY_SHOT");
+            return;
+        }
+        boolean hit = (res == ShotResult.HIT || res == ShotResult.SUNK);
+        if (shooterIdx == 1) {
+            pvpMyShots++;
+            if (hit) pvpMyHits++;
+        } else {
+            pvpOppShots++;
+            if (hit) pvpOppHits++;
+        }
+
+        int p1Alive = countAlivePvpShips(pvpHostP1Board, coopSession.getPvpShipsCopy(1));
+        int p2Alive = countAlivePvpShips(pvpHostP2Board, coopSession.getPvpShipsCopy(2));
+        boolean wonByShooter = (shooterIdx == 1 ? p2Alive == 0 : p1Alive == 0);
+        int nextTurn = wonByShooter ? 0 : (shooterIdx == 1 ? 2 : 1);
+
+        coopSession.sendPacket("PVP_SHOT_RESULT",
+                shooterIdx, row, col, res.name(), nextTurn, p1Alive, p2Alive);
+        applyPvpShotVisuals(shooterIdx, row, col, res, nextTurn, p1Alive, p2Alive);
+
+        if (wonByShooter) {
+            coopSession.sendPacket("PVP_GAME_OVER",
+                    shooterIdx, pvpMyShots, pvpMyHits, pvpOppShots, pvpOppHits);
+            finishPvpBattle(shooterIdx, null);
+        }
+    }
+
+    private void handlePvpNetworkPacket(String cmd, String[] args) {
+        if (!pvpMode || coopSession == null) return;
+        try {
+            switch (cmd) {
+                case "PVP_FIRE" -> {
+                    if (!coopSession.isHostSide() || args.length < 2) return;
+                    int r = Integer.parseInt(args[0]);
+                    int c = Integer.parseInt(args[1]);
+                    resolvePvpShotOnHost(2, r, c);
+                }
+                case "PVP_SHOT_REJECT" -> {
+                    if (!coopSession.isHostSide()) {
+                        pvpAwaitingAck = false;
+                        syncPvpTurnUi();
+                        showMessage("Ô này không thể bắn — vui lòng chọn ô trống khác.", UiTokens.STATUS_WARNING);
+                    }
+                }
+                case "PVP_SHOT_RESULT" -> {
+                    if (coopSession.isHostSide() || args.length < 7) return;
+                    int shooter = Integer.parseInt(args[0]);
+                    int r = Integer.parseInt(args[1]);
+                    int c = Integer.parseInt(args[2]);
+                    ShotResult res = ShotResult.valueOf(args[3]);
+                    int nextTurn = Integer.parseInt(args[4]);
+                    int p1Alive = Integer.parseInt(args[5]);
+                    int p2Alive = Integer.parseInt(args[6]);
+                    pvpAwaitingAck = false;
+                    boolean hit = (res == ShotResult.HIT || res == ShotResult.SUNK);
+                    if (shooter == 2) {
+                        pvpMyShots++;
+                        if (hit) pvpMyHits++;
+                    } else {
+                        pvpOppShots++;
+                        if (hit) pvpOppHits++;
+                    }
+                    applyPvpShotVisuals(shooter, r, c, res, nextTurn, p1Alive, p2Alive);
+                }
+                case "PVP_GAME_OVER" -> {
+                    if (coopSession.isHostSide() || args.length < 1) return;
+                    int winnerIdx = Integer.parseInt(args[0]);
+                    if (args.length >= 5) {
+                        int hShots = Integer.parseInt(args[1]);
+                        int hHits = Integer.parseInt(args[2]);
+                        int cShots = Integer.parseInt(args[3]);
+                        int cHits = Integer.parseInt(args[4]);
+                        pvpMyShots = cShots;
+                        pvpMyHits = cHits;
+                        pvpOppShots = hShots;
+                        pvpOppHits = hHits;
+                    }
+                    finishPvpBattle(winnerIdx, null);
+                }
+                default -> {}
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void applyPvpShotVisuals(
+            int shooterIdx, int row, int col, ShotResult res, int nextTurn, int p1Alive, int p2Alive
+    ) {
+        int myIdx = coopSession.localPlayerIndex();
+        boolean firedByMe = (shooterIdx == myIdx);
+        boolean hit = (res == ShotResult.HIT || res == ShotResult.SUNK);
+        pvpMyAliveShips = (myIdx == 1) ? p1Alive : p2Alive;
+        pvpOppAliveShips = (myIdx == 1) ? p2Alive : p1Alive;
+        pvpTurnPlayer = nextTurn;
+
+        BoardPanel src = firedByMe ? playerBoardPanel : computerBoardPanel;
+        BoardPanel dst = firedByMe ? computerBoardPanel : playerBoardPanel;
+        CellState[][] dstGrid = firedByMe ? pvpEnemyViewGrid : pvpMyViewGrid;
+
+        SoundEngine.playWeaponMagicLaunch(CombatLoadout.WeaponOption.CANNON, CombatLoadout.MagicOption.NONE);
+        fxOverlay.launchStrike(src, dst, row, col,
+                CombatLoadout.WeaponOption.CANNON, CombatLoadout.MagicOption.NONE, hit, () -> {
+                    dstGrid[row][col] = hit ? CellState.HIT : CellState.MISS;
+                    dst.setLastShot(row, col);
+                    SoundEngine.playImpact(res, false);
+                    dst.playEffect(hit ? SpriteAssets.FxType.HIT : SpriteAssets.FxType.MISS,
+                            row, col, hit ? UiTokens.HIT_CRIMSON : UiTokens.STEEL_EDGE, 0L);
+                    if (hit) dst.triggerShake(res == ShotResult.SUNK ? 6 : 4);
+                    dst.refresh();
+                    if (res == ShotResult.SUNK) {
+                        dst.addFloatingPopup(row, col, "CHÌM TÀU!", new Color(0xFACC15), true);
+                    }
+                    refreshShots();
+                    if (!gameOver) {
+                        String who = firedByMe ? "Bạn" : "Đối thủ";
+                        Color colMsg = hit ? (firedByMe ? UiTokens.STATUS_SUCCESS : UiTokens.STATUS_DANGER) : UiTokens.TEXT_MUTED;
+                        showMessage(who + " bắn " + coordinate(row, col) + ": " + resultText(res) + ".", colMsg);
+                        syncPvpTurnUi();
+                    }
+                });
+    }
+
+    private void syncPvpTurnUi() {
+        if (!pvpMode || coopSession == null || gameOver) return;
+        boolean myTurn = (pvpTurnPlayer == coopSession.localPlayerIndex()) && !pvpAwaitingAck;
+        turnLocked = !myTurn;
+        computerBoardPanel.setInteractive(myTurn);
+        refreshShots();
+        if (myTurn) {
+            showMessage("LƯỢT CỦA BẠN — Click chọn 1 ô trên hải đồ đối thủ để khai hỏa!", UiTokens.STATUS_SUCCESS);
+        } else {
+            String opp = coopSession.isHostSide() ? coopSession.getConfig().p2Name() : coopSession.getConfig().p1Name();
+            showMessage("LƯỢT ĐỐI THỦ (" + opp + ") — Đang chờ đối thủ bắn...", UiTokens.STATUS_WARNING);
+        }
+    }
+
+    private void finishPvpBattle(int winnerIdx, String customSubtitle) {
+        if (gameOver) return;
+        gameOver = true;
+        turnLocked = true;
+        pvpAwaitingAck = false;
+        pvpWinnerIdx = winnerIdx;
+        computerBoardPanel.setInteractive(false);
+        computerBoardPanel.clearTargetPreview();
+        if (coopSession != null) coopSession.markPvpEnded();
+
+        int myIdx = coopSession != null ? coopSession.localPlayerIndex() : 1;
+        boolean won = (winnerIdx == myIdx);
+        SoundEngine.playGameOver(won);
+        if (won) showMessage("CHIẾN THẮNG! Bạn đã phá vỡ toàn bộ tàu đối thủ!", UiTokens.STATUS_SUCCESS);
+        else showMessage("THẤT BẠI — Toàn bộ tàu của bạn đã bị đối thủ phá hủy!", UiTokens.STATUS_DANGER);
+        refreshShots();
+        raidModalPanel.showPvpDebrief(won, customSubtitle);
+    }
+
+    private static int countAlivePvpShips(Board board, List<Ship> ships) {
+        if (board == null || ships == null || ships.isEmpty()) return 0;
+        int alive = 0;
+        for (Ship s : ships) {
+            boolean anyIntact = false;
+            for (int i = 0; i < s.type.length; i++) {
+                int r = s.row + (s.horizontal ? 0 : i);
+                int c = s.col + (s.horizontal ? i : 0);
+                if (Board.inBounds(r, c) && board.getCell(r, c) == CellState.SHIP) {
+                    anyIntact = true;
+                    break;
+                }
+            }
+            if (anyIntact) alive++;
+        }
+        return alive;
     }
 
     private void executeTitanPlayerStrike(int row, int col) {
@@ -3794,6 +4152,23 @@ public class GamePanel extends JPanel {
     }
 
     private void applyGameMode(boolean announce) {
+        if (pvpMode) {
+            OceanMapBackdrop.setTitanPhase2(false);
+            TitanMode.setTitanEnraged(false);
+            OceanMapBackdrop.clearTitanEnvironmentSurge();
+            fxOverlay.clearArenaHud();
+            computerBoardPanel.setTitanBoss(null, 0, 0, false);
+            computerBoardPanel.setZombieFleet(false);
+            computerBoardPanel.setKnownShips(List.of());
+            computerBoardPanel.setShowShips(false);
+            playerBoardPanel.setKnownShips(List.of());
+            playerBoardPanel.setShowShips(false);
+            if (zombieRow != null) zombieRow.setVisible(false);
+            if (titanRow != null) titanRow.setVisible(false);
+            revalidate();
+            repaint();
+            return;
+        }
         boolean zombie = ZombieMode.isZombieMode();
         boolean titanMode = ZombieMode.isTitanMode() || titanBattleMode;
         modePill.sync();
@@ -4053,6 +4428,19 @@ public class GamePanel extends JPanel {
     }
 
     private void requestNewGame() {
+        if (pvpMode) {
+            if (!gameOver) {
+                int answer = JOptionPane.showConfirmDialog(this,
+                        "Kết thúc và rời khỏi trận đấu PvP?",
+                        "Xác nhận", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+                if (answer != JOptionPane.YES_OPTION) return;
+            }
+            stopAllTimers();
+            if (coopSession != null) coopSession.sendPvpLeave();
+            if (onBackToPvpLobby != null) onBackToPvpLobby.run();
+            else if (onNewGame != null) onNewGame.run();
+            return;
+        }
         if (onNewGame == null) return;
         if (!sandboxMode && !gameOver) {
             String msg = coopMode
@@ -4071,6 +4459,10 @@ public class GamePanel extends JPanel {
     private int currentManaCost() { return selectedWeapon.manaCost + selectedMagic.manaCost; }
 
     private void refreshLoadout() {
+        if (pvpMode) {
+            fleetBuffLabel.setVisible(false);
+            return;
+        }
         int cost = currentManaCost();
         int cap = currentMaxMana();
         if (sandboxMode) {
@@ -4159,7 +4551,10 @@ public class GamePanel extends JPanel {
     }
 
     private void refreshShots() {
-        if ((titanBattleMode || (sandboxMode && ZombieMode.isTitanMode())) && titan != null) {
+        if (pvpMode) {
+            shotsLabel.setText("Tàu bạn còn: " + pvpMyAliveShips + "/5 · Tàu đối thủ còn: " + pvpOppAliveShips
+                    + "/5 · Đã bắn: " + pvpMyShots);
+        } else if ((titanBattleMode || (sandboxMode && ZombieMode.isTitanMode())) && titan != null) {
             int alivePlayer = countAlivePlayerShips();
             shotsLabel.setText("Boss HP: " + titan.getRemainingHp() + "/" + titan.getMaxHp()
                     + " · Tàu còn: " + alivePlayer + "/5"
@@ -5033,6 +5428,83 @@ public class GamePanel extends JPanel {
                 row1.add(closeBtn);
                 setActionRows(row1, List.of());
             }
+            revalidate();
+            repaint();
+            setVisible(true);
+        }
+
+        private void showPvpDebrief(boolean won, String customSubtitle) {
+            guideMode = false;
+            cardAccent = won ? UiTokens.STATUS_SUCCESS : UiTokens.STATUS_DANGER;
+            card.setPreferredSize(new Dimension(560, 340));
+            card.setMaximumSize(new Dimension(580, 360));
+            rankBadge.setVisible(true);
+            badgeWrap.setVisible(true);
+            rankBadge.setText(won ? "WIN" : "LOSE");
+            Color badgeColor = won ? new Color(0x4ADE80) : new Color(0xF87171);
+            rankBadge.setForeground(badgeColor);
+            rankBadge.setBorder(BorderFactory.createLineBorder(badgeColor, 2));
+
+            String myName = "Bạn";
+            String oppName = "Đối thủ";
+            if (coopSession != null) {
+                CoopSession.CoopConfig cfg = coopSession.getConfig();
+                myName = coopSession.isHostSide() ? cfg.p1Name() : cfg.p2Name();
+                oppName = coopSession.isHostSide() ? cfg.p2Name() : cfg.p1Name();
+            }
+            titleLabel.setText(won ? "CHIẾN THẮNG ĐỐI KHÁNG 1V1!" : "THẤT BẠI ĐỐI KHÁNG 1V1");
+            if (customSubtitle != null && !customSubtitle.isBlank()) {
+                subtitleLabel.setText(customSubtitle);
+            } else {
+                subtitleLabel.setText(won
+                        ? (myName + " đã đánh chìm toàn bộ 5 tàu của " + oppName)
+                        : (oppName + " đã đánh chìm toàn bộ 5 tàu của " + myName));
+            }
+
+            bodyPanel.removeAll();
+            bodyPanel.setLayout(new BorderLayout(0, 12));
+            JPanel statsGrid = new JPanel(new java.awt.GridLayout(2, 2, 16, 8));
+            statsGrid.setOpaque(false);
+            int myAcc = pvpMyShots > 0 ? Math.round((pvpMyHits * 100f) / pvpMyShots) : 0;
+            int oppAcc = pvpOppShots > 0 ? Math.round((pvpOppHits * 100f) / pvpOppShots) : 0;
+            statsGrid.add(makeStatCell("• Tàu của bạn còn:", pvpMyAliveShips + "/5",
+                    pvpMyAliveShips > 0 ? new Color(0x4ADE80) : new Color(0xF87171)));
+            statsGrid.add(makeStatCell("• Tàu đối thủ còn:", pvpOppAliveShips + "/5",
+                    pvpOppAliveShips == 0 ? new Color(0x4ADE80) : new Color(0xFDE047)));
+            statsGrid.add(makeStatCell("• Bạn đã bắn:", pvpMyShots + " phát (" + myAcc + "% trúng)", new Color(0x38BDF8)));
+            statsGrid.add(makeStatCell("• Đối thủ đã bắn:", pvpOppShots + " phát (" + oppAcc + "% trúng)", new Color(0xFB923C)));
+            bodyPanel.add(statsGrid, BorderLayout.NORTH);
+
+            pvpModalVoteLabel = new JLabel("Chọn 'Chơi lại' để cả hai xếp tàu mới hoặc 'Kết thúc' để về phòng.");
+            pvpModalVoteLabel.setFont(new java.awt.Font(java.awt.Font.SANS_SERIF, java.awt.Font.PLAIN, 12));
+            pvpModalVoteLabel.setForeground(new Color(0x94A3B8));
+            bodyPanel.add(pvpModalVoteLabel, BorderLayout.CENTER);
+
+            boolean oppAlive = coopSession != null && coopSession.isPeerConnected() && customSubtitle == null;
+            pvpRematchModalBtn = new TacticalButton("Chơi lại", true);
+            pvpRematchModalBtn.setEnabled(oppAlive);
+            pvpRematchModalBtn.addActionListener(e -> {
+                if (coopSession == null) return;
+                pvpRematchModalBtn.setEnabled(false);
+                if (pvpModalVoteLabel != null) {
+                    pvpModalVoteLabel.setText(coopSession.isPvpOpponentRematchVoted()
+                            ? "Đang đồng bộ vào lại màn xếp tàu..."
+                            : "Bạn đã chọn Chơi lại — đang chờ đối thủ đồng ý...");
+                }
+                coopSession.votePvpRematch();
+            });
+
+            TacticalButton finishBtn = new TacticalButton("Kết thúc", false);
+            finishBtn.addActionListener(e -> {
+                stopAllTimers();
+                if (coopSession != null) coopSession.sendPvpLeave();
+                if (onBackToPvpLobby != null) onBackToPvpLobby.run();
+            });
+
+            TacticalButton inspectBtn = new TacticalButton("Xem Bàn", false);
+            inspectBtn.addActionListener(e -> raidModalPanel.setVisible(false));
+
+            setActionRows(List.of(pvpRematchModalBtn, finishBtn), List.of(inspectBtn));
             revalidate();
             repaint();
             setVisible(true);
